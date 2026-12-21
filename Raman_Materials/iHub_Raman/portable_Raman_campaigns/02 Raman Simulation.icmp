@@ -1,0 +1,487 @@
+{
+  "id": "3b522819-676e-4b3f-b0e9-b972826119a7",
+  "run_id": "b8f4f907-938d-4101-a411-414a572c68af",
+  "name": "02 Raman Simulation",
+  "user": "system",
+  "description": "Simulate autofocus and data acquisition without moving the stage or uploading data to Globus.",
+  "selected_broker_id": "2",
+  "task_groups": [
+    {
+      "id": "8a60f03e-5120-4cbd-a322-189d21faf22b",
+      "tasks": [
+        {
+          "id": "6303b8de-beb0-47ad-9762-7bc7c202357e",
+          "hierarchy": "capability",
+          "capability": "Portable_Raman",
+          "operation_id": "simulate",
+          "task_dependencies": [],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 60,
+            "y": 120
+          },
+          "capability_metadata": {
+            "name": "Portable_Raman",
+            "created_at": "2026-12-21T17:50:48.114760",
+            "broker_id": 2,
+            "service_id": 16,
+            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "lifecycle_error": null,
+            "lifecycle_error_at": null,
+            "endpoints_schema": {
+              "endpoints": {
+                "get_status": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Read the last station update, point count and Globus receipt."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Read the last station update, point count and Globus receipt."
+                  }
+                },
+                "simulate": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Start a 2 x 2 software-only run. No USB or upload."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Start a 2 x 2 software-only run. No USB or upload."
+                  }
+                },
+                "start_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Start the approved local plan once. Query get_status for completion."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Request"
+                      }
+                    },
+                    "description": "Start the approved local plan once. Query get_status for completion."
+                  }
+                },
+                "stop_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Cancel acquisition or revoke an unused approval. Verify shutdown locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Cancel acquisition or revoke an unused approval. Verify shutdown locally."
+                  }
+                }
+              },
+              "events": {},
+              "status": {
+                "type": "string",
+                "title": "Status"
+              },
+              "description": "Autofocus at each XY position and submit completed spectroscopy data to Globus.",
+              "components": {
+                "schemas": {
+                  "IntersectCoreStatus": {
+                    "description": "Core status information about the INTERSECT-SDK Service as a whole.",
+                    "properties": {
+                      "uptime": {
+                        "format": "duration",
+                        "title": "Uptime",
+                        "type": "string"
+                      },
+                      "logical_cpus": {
+                        "title": "Logical CPUs",
+                        "type": "integer"
+                      },
+                      "physical_cpus": {
+                        "title": "Physical CPUs",
+                        "type": "integer"
+                      },
+                      "cpu_percentages": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "CPU Percentages",
+                        "type": "array"
+                      },
+                      "service_cpu_percentage": {
+                        "title": "Service CPU Usage Percentage",
+                        "type": "number"
+                      },
+                      "memory_total": {
+                        "title": "Memory Total",
+                        "type": "integer"
+                      },
+                      "memory_usage_percentage": {
+                        "title": "Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "service_memory_percentage": {
+                        "title": "Service Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "disk_total": {
+                        "title": "Disk Total",
+                        "type": "integer"
+                      },
+                      "disk_usage_percentage": {
+                        "title": "Disk Usage Percentage",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "uptime",
+                      "logical_cpus",
+                      "physical_cpus",
+                      "cpu_percentages",
+                      "service_cpu_percentage",
+                      "memory_total",
+                      "memory_usage_percentage",
+                      "service_memory_percentage",
+                      "disk_total",
+                      "disk_usage_percentage"
+                    ],
+                    "title": "IntersectCoreStatus",
+                    "type": "object"
+                  },
+                  "Result": {
+                    "properties": {
+                      "state": {
+                        "title": "State",
+                        "type": "string"
+                      },
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "point": {
+                        "title": "Point",
+                        "type": "integer"
+                      },
+                      "total": {
+                        "title": "Total",
+                        "type": "integer"
+                      },
+                      "simulated": {
+                        "title": "Simulated",
+                        "type": "boolean"
+                      },
+                      "task_id": {
+                        "title": "Task Id",
+                        "type": "string"
+                      },
+                      "destination": {
+                        "title": "Destination",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "message",
+                      "session_id",
+                      "point",
+                      "total",
+                      "simulated",
+                      "task_id",
+                      "destination"
+                    ],
+                    "title": "Result",
+                    "type": "object"
+                  },
+                  "Request": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "run_code": {
+                        "description": "One-time code from the local Raman station",
+                        "pattern": "^R-[0-9A-F]{10}$",
+                        "title": "Run Code",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "run_code"
+                    ],
+                    "title": "Request",
+                    "type": "object"
+                  }
+                },
+                "messageTraits": {
+                  "commonHeaders": {
+                    "userspaceHeaders": {
+                      "description": "ALL request/response/command messages must contain this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "campaign_id": {
+                          "description": "ID associated with a campaign",
+                          "title": "Campaign Id",
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "description": "ID associated with a specific request message and response message sequence",
+                          "title": "Request Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "destination": {
+                          "description": "destination of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Destination",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "description": "Name of capability and operation we want to call, in the format ${CAPABILITY_NAME}.${FUNCTION_NAME}",
+                          "title": "Operation Id",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "has_error": {
+                          "description": "If this value is True, the payload will contain the error message (a string)",
+                          "title": "Has Error",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "campaign_id",
+                        "request_id",
+                        "source",
+                        "destination",
+                        "created_at",
+                        "sdk_version",
+                        "operation_id"
+                      ],
+                      "title": "UserspaceMessageHeaders",
+                      "type": "object"
+                    },
+                    "eventHeaders": {
+                      "description": "ALL event messages must include this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "capability_name": {
+                          "description": "The name of the capability which emitted the event originally.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Capability Name",
+                          "type": "string"
+                        },
+                        "event_name": {
+                          "description": "The name of the event that was emitted, namespaced to the capability.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Event Name",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "source",
+                        "created_at",
+                        "sdk_version",
+                        "capability_name",
+                        "event_name"
+                      ],
+                      "title": "EventMessageHeaders",
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "id": 36000,
+            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+          },
+          "endpoint_channel": {
+            "publish": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              },
+              "description": "Start a 2 x 2 software-only run. No USB or upload."
+            },
+            "subscribe": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                }
+              },
+              "description": "Start a 2 x 2 software-only run. No USB or upload."
+            }
+          }
+        },
+        {
+          "id": "9242201c-a9f7-4de8-928b-0e4d7e874110",
+          "hierarchy": "renderer",
+          "capability": "Renderer",
+          "operation_id": "text-renderer",
+          "task_dependencies": [
+            "6303b8de-beb0-47ad-9762-7bc7c202357e"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 550,
+            "y": 120
+          },
+          "manual_input_values": {
+            "__visualization_name": "Raman response",
+            "__visualization_config": {
+              "input_mappings": {
+                "text": {
+                  "sourceNodeId": "6303b8de-beb0-47ad-9762-7bc7c202357e",
+                  "sourcePath": "message"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "group_dependencies": [],
+      "objectives": [],
+      "ui_edges": [
+        {
+          "id": "4824baae-adf7-4656-810c-6706c5fc40b4",
+          "source": "6303b8de-beb0-47ad-9762-7bc7c202357e",
+          "target": "9242201c-a9f7-4de8-928b-0e4d7e874110",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "data_mapping": [
+              {
+                "source_parameter": "message",
+                "target_parameter": "text"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "objectives": null,
+  "inputs": [],
+  "outputs": []
+}

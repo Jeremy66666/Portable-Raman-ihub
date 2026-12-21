@@ -1,0 +1,107 @@
+"""Only isolated Win32 events are real. Never launch the UI or contact an instrument."""
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from raman import desktop
+import start_portable as launcher
+
+
+class DesktopTests(unittest.TestCase):
+    def test_session_lock_and_reopen(self):
+        key = rf"Local\RamanTest_{os.getpid()}"
+        with patch.object(desktop, "STATION", key):
+            self.assertFalse(desktop.running())
+            with desktop.unique(key) as first:
+                self.assertTrue(first)
+                self.assertTrue(desktop.running())
+                with desktop.unique(key) as second:
+                    self.assertFalse(second)
+            self.assertFalse(desktop.running())
+            with desktop.unique(key) as retry:
+                self.assertTrue(retry)
+
+    def test_connection_signal_is_reset_on_disconnect(self):
+        key = rf"Local\RamanTestEvent_{os.getpid()}"
+        with desktop.Signal(key, manual=True) as reader, desktop.Signal(key, manual=True) as writer:
+            self.assertFalse(reader.wait())
+            writer.set()
+            self.assertTrue(reader.wait())
+            self.assertTrue(reader.wait())
+            writer.set(False)
+            self.assertFalse(reader.wait())
+
+
+class LauncherTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(launcher, "report"))
+        self.services = self.enterContext(patch.object(launcher, "ensure_services"))
+        self.spawn = self.enterContext(patch.object(launcher, "background"))
+        self.browse = self.enterContext(patch.object(os, "startfile"))
+        self.globus = self.enterContext(patch.object(launcher, "globus_running", return_value=True))
+        self.active = self.enterContext(patch.object(launcher, "running", return_value=True))
+        self.lock = self.enterContext(patch.object(launcher, "unique"))
+        self.lock.return_value.__enter__.return_value = True
+        self.signal = self.enterContext(patch.object(launcher, "Signal"))
+        self.channel = self.signal.return_value.__enter__.return_value
+        self.channel.wait.return_value = True
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(launcher, "LOG", Path(folder)/"test.log"))
+
+    def test_full_launch_reuses_existing_controller(self):
+        launcher.launch()
+        self.browse.assert_called_once_with(desktop.PROJECT)
+        self.services.assert_called_once()
+        self.channel.set.assert_called_once_with()
+        self.spawn.assert_not_called()
+
+    def test_start_without_browser(self):
+        self.active.return_value = False
+        launcher.launch(browser=False)
+        self.browse.assert_not_called()
+        self.spawn.assert_called_once()
+        self.assertEqual(self.spawn.call_args.args[0],
+                         [launcher.APP, "-E", "-s", "-B", "-X", "utf8", launcher.ROOT / "station.py"])
+
+    def test_duplicate_click_during_startup(self):
+        self.lock.return_value.__enter__.return_value = False
+        launcher.launch()
+        self.services.assert_not_called()
+        self.spawn.assert_not_called()
+        self.browse.assert_not_called()
+
+    def test_globus_unavailable_keeps_local_operation(self):
+        self.globus.side_effect = OSError("No process information")
+        launcher.launch()
+        self.channel.wait.assert_called_once()
+        self.browse.assert_called_once()
+
+    def test_missing_globus_process_starts_in_background(self):
+        self.globus.side_effect = [False, True]
+        with patch.object(Path, "is_file", return_value=True), patch.object(launcher.time, "sleep"):
+            launcher.launch()
+        self.spawn.assert_called_once_with([launcher.GLOBUS, "/bg"])
+
+    def test_controller_failure_blocks_success(self):
+        self.channel.wait.return_value = False
+        self.active.return_value = False
+        self.spawn.return_value.poll.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "closed during startup"):
+            launcher.launch()
+        self.browse.assert_not_called()
+
+    def test_broker_timeout_is_not_reported_as_ready(self):
+        self.channel.wait.return_value = False
+        with patch.object(launcher.time, "monotonic", side_effect=[0, 60]):
+            with self.assertRaisesRegex(RuntimeError, "not connected"):
+                launcher.launch()
+        self.browse.assert_not_called()
+
+    def test_bad_service_health_stops_launch(self):
+        self.services.side_effect = RuntimeError("Check Docker Desktop.")
+        with self.assertRaisesRegex(RuntimeError, "Docker Desktop"):
+            launcher.launch()
+        self.spawn.assert_not_called()
+        self.browse.assert_not_called()

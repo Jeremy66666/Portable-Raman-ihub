@@ -33,7 +33,7 @@ DATA_DIR = os.path.join(DATA_ROOT, "data_base_code_part")
 
 # ---------------------------------------------------------------------
 # Pure multi-class SVM uses MIN-MAX data
-# 这些文件就是你截图里新生成的 *_minmax.npy
+# Newly generated *_minmax.npy files shown in the screenshot.
 # ---------------------------------------------------------------------
 TRAINING_MINMAX_NPY_FILES = {
     "r6g": os.path.join(DATA_DIR, "training_spectra_r6g_minmax.npy"),
@@ -44,7 +44,7 @@ TRAINING_MINMAX_NPY_FILES = {
 
 # ---------------------------------------------------------------------
 # Mixture OvR SVM uses BASELINE_RAW data
-# 这些文件就是你截图里新生成的 *_baseline_raw.npy
+# Newly generated *_baseline_raw.npy files shown in the screenshot.
 # ---------------------------------------------------------------------
 TRAINING_RAW_NPY_FILES = {
     "r6g": os.path.join(DATA_DIR, "training_spectra_r6g_baseline_raw.npy"),
@@ -71,7 +71,7 @@ VAL_RATIO = 0.10
 TEST_RATIO = 0.20
 PCA_PLOT_COMPONENTS = 3
 
-# 两个分支分别有自己的 PCA
+# Fit a separate PCA model for each branch.
 PURE_N_COMPONENTS = 20
 MIX_N_COMPONENTS = 20
 
@@ -83,7 +83,7 @@ MIXTURE_THRESHOLD = 0.15
 OVR_THRESHOLD = 0.50
 OVR_FINAL_THRESHOLD = 0.40
 
-# 如果 MB 明显主导，但 R6G 有弱阳性，可以用这个阈值抓弱 R6G
+# Use this threshold to detect a weak positive R6G signal when MB dominates.
 R6G_WEAK_THRESHOLD_WHEN_MB_DOMINANT = 0.25
 
 # ---- Synthetic mixture generation from baseline_raw ----
@@ -92,10 +92,10 @@ N_SYNTHETIC_TERNARY = 100
 MIXTURE_RATIO_MIN = 0.10
 MIXTURE_RATIO_MAX = 0.90
 
-# 噪声用混合谱本身标准差的比例，不再用固定 0.02
+# Scale noise to the mixture spectrum's standard deviation in place of a fixed 0.02.
 SYNTH_NOISE_STD_RATIO = 0.01
 
-# 对 r6g + methylene_blue 额外加入低比例 r6g 的合成样本
+# Add synthetic r6g + methylene_blue samples with low r6g fractions.
 ENABLE_EXTRA_LOW_R6G_MB = True
 N_EXTRA_LOW_R6G_MB = 300
 LOW_R6G_RATIOS = [0.01, 0.02, 0.05, 0.10, 0.20]
@@ -154,8 +154,8 @@ DIAGNOSTIC_PEAKS = {
 
 def extract_peak_features(spectrum, cm1_min=200, cm1_max=3200):
     """
-    从 baseline_raw 或 synthetic raw 光谱中提取诊断峰特征。
-    注意：这里不要求输入是 min-max。
+    Extract diagnostic peak features from a baseline_raw or synthetic raw spectrum.
+    The input does not require min-max normalization.
     """
     spec = np.asarray(spectrum, dtype=np.float64)
     n = spec.size
@@ -459,9 +459,9 @@ def normalize_min_max(y):
 
 def preprocess_two_versions(raw_spectrum, dark_raw):
     """
-    同一条测试光谱返回两个版本：
-    baseline_raw: raw-dark -> drop -> baseline correction，不做 min-max
-    minmax:       baseline_raw 再做 min-max
+    Return two versions of the same test spectrum.
+    baseline_raw applies dark subtraction, drops the first points and corrects the baseline without min-max scaling.
+    minmax applies min-max scaling to baseline_raw.
     """
     s = np.asarray(raw_spectrum, np.float64)
 
@@ -532,16 +532,16 @@ for cls in class_names:
     raw_path = TRAINING_RAW_NPY_FILES[cls]
 
     if not os.path.exists(minmax_path):
-        raise FileNotFoundError(f"找不到 {cls} 的 minmax 数据文件: {minmax_path}")
+        raise FileNotFoundError(f"Missing minmax data file for {cls} at {minmax_path}")
     if not os.path.exists(raw_path):
-        raise FileNotFoundError(f"找不到 {cls} 的 baseline_raw 数据文件: {raw_path}")
+        raise FileNotFoundError(f"Missing baseline_raw data file for {cls} at {raw_path}")
 
     data_minmax = np.load(minmax_path).astype(np.float32)
     data_raw = np.load(raw_path).astype(np.float32)
 
     if data_minmax.shape != data_raw.shape:
         raise ValueError(
-            f"{cls} 的 minmax 和 raw shape 不一致: minmax={data_minmax.shape}, raw={data_raw.shape}"
+            f"{cls} has mismatched shapes. minmax={data_minmax.shape}, raw={data_raw.shape}"
         )
 
     pure_data_minmax[cls] = data_minmax
@@ -626,7 +626,7 @@ for i in range(X_pure_raw.shape[0]):
 
 n_pure = X_pure_raw.shape[0]
 
-# 二元混合
+# Binary mixtures
 binary_combos = list(combinations(range(NUM_CLASSES), 2))
 print(f"\n  Binary combinations ({len(binary_combos)}):")
 n_binary = 0
@@ -644,7 +644,7 @@ for cid_a, cid_b in binary_combos:
         ratio_a = rng_mix.uniform(MIXTURE_RATIO_MIN, MIXTURE_RATIO_MAX)
         ratio_b = 1.0 - ratio_a
 
-        # 关键修改：在 baseline_raw 强度空间中混合，不再用 minmax 纯谱混合
+        # Mix the baseline_raw intensities before applying min-max normalization.
         mix_raw = ratio_a * spec_a + ratio_b * spec_b
 
         if SYNTH_NOISE_STD_RATIO > 0:
@@ -661,7 +661,7 @@ for cid_a, cid_b in binary_combos:
 
         n_binary += 1
 
-# 额外加强 r6g + methylene_blue 低比例场景
+# Add more r6g + methylene_blue mixtures with low r6g fractions.
 if ENABLE_EXTRA_LOW_R6G_MB and "r6g" in class_to_id and "methylene_blue" in class_to_id:
     cid_r6g = class_to_id["r6g"]
     cid_mb = class_to_id["methylene_blue"]
@@ -696,7 +696,7 @@ if ENABLE_EXTRA_LOW_R6G_MB and "r6g" in class_to_id and "methylene_blue" in clas
 
             n_binary += 1
 
-# 三元混合
+# Ternary mixtures
 ternary_combos = list(combinations(range(NUM_CLASSES), 3))
 n_ternary = 0
 

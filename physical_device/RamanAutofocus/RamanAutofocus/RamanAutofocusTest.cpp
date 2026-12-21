@@ -175,9 +175,9 @@ bool moveY_to_mm_and_trigger(const char* serialY, int homeY, double mmAbs) {
 }
 
 // ======================= Helpers: scan utilities (inclusive endpoints) =======================
-// NOTE: 这里改成严格“每步 0.1 mm 的相对移动”。
-// start / end 只用来决定：方向 (+/-) 和一共走几步。
-// 真正移动用 CC_MoveRelative，每次 ±0.1 mm，对升 / 降方向一视同仁。
+// Use relative moves of exactly 0.1 mm per step.
+// The start and end positions determine only the direction (+/-) and the number of steps.
+// CC_MoveRelative applies a 0.1 mm step in either direction.
 
 // Scan X from start to end with step X_STEP. Each point triggers Qt.
 bool scanX(const char* serialX, int /*homeX*/, double start, double end) {
@@ -343,10 +343,10 @@ int __cdecl wmain(int argc, wchar_t* argv[]) {
         goto ALL_CLEANUP;
     }
 
-    // ===== 在这里关闭 backlash =====
-    CC_SetBacklash(serialX, 0);  // X 轴 backlash 设为 0 step
-    CC_SetBacklash(serialY, 0);  // Y 轴 backlash 设为 0 step
-    CC_SetBacklash(serialZ, 0);  // Z 轴 backlash 设为 0 step
+    // ===== Disable backlash compensation here =====
+    CC_SetBacklash(serialX, 0);  // Set X-axis backlash to zero steps.
+    CC_SetBacklash(serialY, 0);  // Set Y-axis backlash to zero steps.
+    CC_SetBacklash(serialZ, 0);  // Set Z-axis backlash to zero steps.
 
     // Home X, then Y, then Z using the robust homing helper. Abort on failure.
     if (!homeAxisAndConfirm(serialX, "X", homeX)) {
@@ -395,7 +395,7 @@ int __cdecl wmain(int argc, wchar_t* argv[]) {
         std::cout << "At (home + " << Z_OFFSET_AFTER_HOME << "mm), start Z scan..." << std::endl;
 
         std::vector<double> zList;
-        // 每次只移动 0.1 mm，当前位置已在 7.1 mm，从 7.2 mm 开始扫
+        // Z is already at 7.1 mm. Start scanning at 7.2 mm and advance in 0.1 mm steps.
         for (double z = Z_STEP; z <= Z_RANGE + 1e-8; z += Z_STEP) zList.push_back(z);
 
         std::cout << "\n---- Moving Z motor ----\n";

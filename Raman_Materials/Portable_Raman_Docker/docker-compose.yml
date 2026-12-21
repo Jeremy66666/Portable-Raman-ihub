@@ -1,0 +1,74 @@
+name: portable-raman
+
+# Only these two services belong to this project. The existing iHub server
+# can reach them by DNS on its existing external network.
+services:
+  portable-raman-broker:
+    container_name: portable-raman-broker
+    hostname: portable-raman-broker
+    image: bitnamilegacy/rabbitmq:4.1@sha256:fac502149c400b0e373520f02ff8288114b57d9209019b15f5695947c9dbb14d
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      RABBITMQ_USERNAME: ${BROKER_USERNAME:?Missing the Portable Raman broker account}
+      RABBITMQ_PASSWORD: ${BROKER_PASSWORD:?Missing the Portable Raman broker secret}
+      RABBITMQ_NODE_NAME: rabbit@portable-raman-broker
+      # In this image this switch governs AMQP loopback_users as well.
+      # Only the broker container itself can reach its management listener.
+      RABBITMQ_MANAGEMENT_ALLOW_WEB_ACCESS: "yes"
+      RABBITMQ_MANAGEMENT_BIND_IP: "127.0.0.1"
+    ports:
+      - "127.0.0.1:5673:5672"
+    volumes:
+      - broker-data:/bitnami/rabbitmq
+    networks: [ihub]
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmq-diagnostics -q check_local_alarms"]
+      interval: 20s
+      start_interval: 4s
+      start_period: 45s
+      timeout: 12s
+      retries: 4
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  portable-raman-orchestrator:
+    container_name: portable-raman-orchestrator
+    image: ghcr.io/intersect-sdk/campaign-orchestrator:v0.1.4@sha256:c1d47262bfa3d69f81f3491739504ead2cb8772c731956e4e60e8e094f4d1852
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      PRODUCTION: "true"
+      API_KEY: ${ORCHESTRATOR_API_KEY:?Missing the Portable Raman orchestrator key}
+      BROKER_HOST: portable-raman-broker
+      BROKER_PORT: "5672"
+      BROKER_USERNAME: ${BROKER_USERNAME:?Missing the Portable Raman broker account}
+      BROKER_PASSWORD: ${BROKER_PASSWORD:?Missing the Portable Raman broker secret}
+      BROKER_PROTOCOL: amqp0.9.1
+      CAMPAIGN_REPOSITORY_BACKEND: memory
+    networks: [ihub]
+    depends_on:
+      portable-raman-broker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-B", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/v1/healthcheck', timeout=3).close()"]
+      interval: 20s
+      start_interval: 4s
+      start_period: 30s
+      timeout: 6s
+      retries: 4
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  broker-data:
+    name: portable-raman-broker-data
+
+networks:
+  ihub:
+    external: true
+    name: ihub_internal_network

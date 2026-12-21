@@ -1,0 +1,24 @@
+name: portable-raman-ui
+services:
+  portable-raman-ui:
+    image: pcl-ihub-ui:0.118.10-portable-raman.1
+    pull_policy: never
+    container_name: portable-raman-ui
+    restart: unless-stopped
+    networks: [ihub]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://portable-raman-ui:3000/hub/_next/static/chunks/pr5829252f5b3.js').then(async r=>{if(!r.ok||!(await r.text()).includes('00000000-0000-4000-8000-000000000001'))process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      start_interval: 2s
+      start_period: 12s
+      timeout: 5s
+      retries: 3
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  ihub:
+    external: true
+    name: ihub_internal_network

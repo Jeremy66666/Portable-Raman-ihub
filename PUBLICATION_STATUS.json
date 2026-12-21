@@ -1,12 +1,17 @@
 {
   "target_account": "Jeremy66666",
+  "target_repository": "Jeremy66666/Portable-Raman-ihub",
   "visibility": "public",
-  "source_unchanged": true,
-  "vendor_redistribution_permission": "pending",
-  "vendor_files_copied_locally_but_ignored": true,
+  "current_source": "Raman_Materials/iHub_Raman",
+  "launcher": "Start Portable Raman.cmd",
   "private_configuration_included": false,
+  "vendor_binaries_included_in_current_source": false,
   "experiment_data_included": false,
-  "hardware_not_started": true,
-  "portability": "Original absolute paths, device serial numbers and Windows toolchain paths are preserved; a fresh computer requires environment setup.",
-  "target_repository": "Jeremy66666/Intersect-Bridge-Physical-Device-Model"
+  "site_setup_required": true,
+  "previous_snapshot": {
+    "commit": "9ea4e081f64b9d21afea3afc0a82909de5d442cd",
+    "manifest": "COPY_MANIFEST.json",
+    "guide": "README-Qt.md",
+    "note": "The manifest records the original files before English translations. The previous code contains historical machine-specific paths and device identifiers."
+  }
 }

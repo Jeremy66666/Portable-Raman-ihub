@@ -1,0 +1,12 @@
+{
+  "broker": {
+    "host": "127.0.0.1",
+    "port": 5673,
+    "protocol": "amqp0.9.1",
+    "username": "portable_raman",
+    "is_root": true
+  },
+  "operator": {
+    "restricted_broker_access_confirmed": false
+  }
+}

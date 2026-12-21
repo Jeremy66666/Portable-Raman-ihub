@@ -1,0 +1,34 @@
+# Portable Raman Docker services
+
+Use the installed folder `D:\PCL\Raman_Materials\Portable_Raman_Docker`. Start Docker Desktop and the existing local iHub platform first. Run **Start_Services.cmd** to start or check only the Portable Raman broker, orchestrator and project UI. The command uses the cached images, waits for all three health checks and keeps running containers in place. The dedicated services restart with Docker unless explicitly stopped.
+
+| Component | Endpoint | Purpose |
+| --- | --- | --- |
+| Windows station | `127.0.0.1:5673` | AMQP 0-9-1, root virtual host |
+| iHub broker registration | `portable-raman-broker:5672` | Same dedicated RabbitMQ instance from Docker |
+| iHub campaign runner | `http://portable-raman-orchestrator:8000` | Private HTTP endpoint from Docker |
+| Health probe | `/v1/healthcheck` | Confirms the HTTP service responds |
+
+The Compose project is `portable-raman`. The containers join the existing external network `ihub_internal_network` for access from iHub. RabbitMQ publishes only the loopback AMQP port on Windows. Management listens on loopback inside the broker container. The orchestrator publishes no host ports. Both images are pinned to the locally available digests used by this installation.
+
+The Windows instrument controller owns the USB devices. **Start_Services.cmd** does not open a device or submit work. Confirm end-to-end communication in [portable_Raman](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001) using **01 Raman Status**, then **02 Raman Simulation** for one iteration, then **01 Raman Status** again. A completed simulation reports four points and forty focus frames with no upload.
+
+## Prepare the local environment
+
+1. The site must already have a working iHub platform with the external Docker network `ihub_internal_network`, the two images pinned in [the Compose file](docker-compose.yml) and the [project UI image](../Portable_Raman_UI/README.md). The startup script uses local images only.
+2. In a private deployment copy, create `.env` from [.env.example](.env.example). Keep `BROKER_USERNAME=portable_raman`. Use separate, randomly generated single-line values for the broker password and orchestrator API key. Use unquoted alphanumeric values for compatibility with both Compose and the Windows configuration reader. Restrict the file to the station operator and SYSTEM.
+3. Register a dedicated AMQP 0-9-1 broker on the root virtual host in iHub using the Docker endpoints above. Set the orchestrator URL and API key in the private registration. Associate the broker with the correct private project and record its iHub ID. Use the same password for the service account. Enable automatic connection on the station's registration.
+4. After validating the UI image and project route, run `Start_Services.cmd`. The controller connects over loopback. The orchestration container reaches RabbitMQ through Docker DNS.
+
+## Storage and maintenance
+
+The dedicated `.env` lives only in the installed folder and is restricted to the current Windows user and SYSTEM. It defines `BROKER_USERNAME`, `BROKER_PASSWORD` and `ORCHESTRATOR_API_KEY`. Keep these values private. The Windows station and iHub registrations must match the installed service settings. Docker administrators can inspect container settings. Avoid pasting resolved Compose configuration or container environment output into reports.
+
+Broker state is in the dedicated Docker volume `portable-raman-broker-data`, managed by Docker Desktop. The orchestrator holds active runs in memory. The existing iHub project and Windows acquisition files are stored separately. Before stopping any services, confirm the instrument and campaigns are idle. From this folder, the following commands inspect or stop just this pair.
+
+```powershell
+docker compose --project-name portable-raman --env-file .env --file docker-compose.yml ps
+docker compose --project-name portable-raman --env-file .env --file docker-compose.yml stop
+```
+
+The base iHub stop command controls its own Compose project. Leave its shared network in place while this pair is running.
