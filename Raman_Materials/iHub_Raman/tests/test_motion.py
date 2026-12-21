@@ -12,7 +12,7 @@ class MotionTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(motion.SERIALS, TEST_SERIALS))
         self.dll = api = Mock()
-        self.counts = {s.encode(): 34700 for s in motion.SERIALS.values()}
+        self.counts = {s.encode(): 34555 for s in motion.SERIALS.values()}
         self.detected = b",".join(self.counts) + b","
         self.age = 20
         self.bits = {s: 0x80000400 for s in self.counts}
@@ -21,7 +21,8 @@ class MotionTests(unittest.TestCase):
         self.clock = 0
         self.message = (2, 1)
         self.error_counts = 0
-        self.motor_params = 512, 67.7734375, 1
+        # Synthetic SDK parameters giving exactly 34,554.96 encoder counts/mm.
+        self.motor_params = 512, 67.49015625, 1
 
         def listing(buf, size, kind):
             self.assertEqual(kind, 27)
@@ -59,7 +60,7 @@ class MotionTests(unittest.TestCase):
         api.CC_GetStatusBits.side_effect = self.bits.__getitem__
         api.CC_GetPosition.side_effect = self.counts.__getitem__
         api.CC_GetStageAxisMinPos.return_value = 0
-        api.CC_GetStageAxisMaxPos.return_value = 25 * 34700
+        api.CC_GetStageAxisMaxPos.return_value = 863874  # 25 mm
         api.CC_GetMotorTravelMode.return_value = 1
         api.CC_GetMotorParamsExt.side_effect = params
         api.CC_GetBacklash.return_value = 0
@@ -88,7 +89,7 @@ class MotionTests(unittest.TestCase):
     def test_connection_read_only(self):
         with motion.Kinesis("unused", cancel=self.event) as m:
             self.assertTrue(m.status()["Y"]["homed"])
-            self.assertEqual(m.positions(), {"X": 1, "Y": 1, "Z": 1})
+            self.assertEqual(m.positions(), {a: 34555 / 34554.96 for a in "XYZ"})
             with self.assertRaisesRegex(motion.MotionError, "Read-only mode"):
                 m.move("Z", 1.05)
         self.assertEqual(self.dll.CC_StopPolling.call_count, 3)
@@ -96,6 +97,29 @@ class MotionTests(unittest.TestCase):
         for name in ("CC_Home", "CC_EnableChannel", "CC_MoveToPosition",
                      "CC_StopImmediate", "CC_LoadSettings", "CC_SetBacklash"):
             getattr(self.dll, name).assert_not_called()
+
+    def test_observed_ignore_mode_does_not_hide_x_contact(self):
+        config = {a:dict(soft_mode=1,home_offset=10366) for a in motion.SERIALS}
+        with patch.object(motion,"read_configuration",return_value=config):
+            self.m.connect()
+        for axis,s in motion.SERIALS.items():
+            self.bits[s.encode()] = 0x90300505 if axis=="X" else 0x90300504
+        rows = self.m.status()
+        self.assertEqual(motion.active_limits(rows),["X"])
+        self.assertEqual(motion.software_limits(rows),list("XYZ"))
+        for row in rows.values():
+            self.assertIn("mode Ignore"," ".join(row["issues"]))
+            self.assertNotIn("software limit active"," ".join(row["issues"]))
+        with self.assertRaisesRegex(motion.MotionError,"hardware limit"):
+            self.m.move("Z",1.05)
+        self.dll.CC_MoveToPosition.assert_not_called()
+
+    def test_old_stationary_feedback_stops_scan(self):
+        self.m.connect()
+        self.age = motion.POLL_MS*2
+        with self.assertRaisesRegex(motion.MotionError,"stale"):
+            self.m.move("Z",1.05)
+        self.dll.CC_MoveToPosition.assert_not_called()
 
     def test_partial_open_failure_closes_all_open_handles(self):
         self.dll.CC_StartPolling.side_effect = [True, False]
@@ -106,7 +130,7 @@ class MotionTests(unittest.TestCase):
 
     def test_interlock_checks_all_axes(self):
         self.m.connect()
-        for bits in (0x80000000, 0x400, 0x80000420, 0x80000401, 0x80000600,
+        for bits in (0x80000000, 0x400, 0x80000420, 0x80000401, 0x80000404, 0x80000408, 0x80000600,
                      0x80004400, 0xC0000400):
             self.bits[b"27000002"] = bits
             with self.assertRaises(motion.MotionError):
@@ -122,7 +146,7 @@ class MotionTests(unittest.TestCase):
         for mm in (float("nan"), float("inf"), True, -1, 0.49, 2.01):
             with self.assertRaises(motion.MotionError):
                 self.m.move("X", mm)
-        self.dll.CC_GetBacklash.return_value = 347
+        self.dll.CC_GetBacklash.return_value = 346
         with self.assertRaisesRegex(motion.MotionError, "backlash"):
             self.m.move("Y", 1.999)
         self.dll.CC_GetStageAxisMaxPos.return_value = 0
@@ -148,28 +172,34 @@ class MotionTests(unittest.TestCase):
             self.assertIn("Controller travel limits are unset", " ".join(row["warnings"]))
             for s in self.counts:
                 self.bits[s] |= 0x400
-                self.counts[s] = 34700
+                self.counts[s] = 34555
             self.assertFalse(m.status()["X"]["ready"])
             with self.assertRaisesRegex(motion.MotionError, "Read-only mode"):
                 m.move("Z", 1.02)
         self.m.connect()
+        with self.assertRaisesRegex(motion.MotionError, "software limit"):
+            self.m.check_ready()
+        self.dll.CC_MoveToPosition.assert_not_called()
+        # Only a new controller readback with the software limit cleared can pass.
+        for s in self.counts:
+            self.bits[s] &= ~0xC
         self.assertTrue(self.m.check_ready()["Z"]["ready"])
         self.m.move("Z", 1.02)
         with self.assertRaisesRegex(motion.MotionError, "safe travel limits"):
             self.m.move("Z", 2.1)
-        self.dll.CC_MoveToPosition.assert_called_once_with(b"27000003", 35394)
+        self.dll.CC_MoveToPosition.assert_called_once_with(b"27000003", 35246)
         self.dll.CC_GetMotorParamsExt.assert_not_called()
 
     def test_no_sdk_lookup_or_stale_params_without_profile(self):
         self.m.connect()
-        self.assertEqual(self.m.status()["Z"]["sdk_motor_params"]["counts_per_unit"], 34700)
+        self.assertEqual(self.m.status()["Z"]["sdk_motor_params"]["counts_per_unit"], 34554.96)
         self.dll.CC_GetMotorParamsExt.reset_mock()
         self.dll.CC_GetStageAxisMinPos.return_value = -2147483648
         self.dll.CC_GetStageAxisMaxPos.return_value = 2147483647
         self.assertIsNone(self.m.status()["Z"]["sdk_motor_params"]["counts_per_unit"])
         self.dll.CC_GetMotorParamsExt.assert_not_called()
         self.dll.CC_GetStageAxisMinPos.return_value = 0
-        self.dll.CC_GetStageAxisMaxPos.return_value = 25 * 34700
+        self.dll.CC_GetStageAxisMaxPos.return_value = 863874
         self.motor_params = 512, 67, 1
         with self.assertRaisesRegex(motion.MotionError, "calibration"):
             self.m.check_ready()
@@ -184,8 +214,8 @@ class MotionTests(unittest.TestCase):
                 row = self.m.status()["Y"]
                 self.assertIsNone(row["sdk_motor_params"]["counts_per_unit"])
                 self.assertNotIn("steps_per_rev", row["sdk_motor_params"])
-                self.assertIn("34700", " ".join(row["warnings"]))
-                self.assertEqual(row["counts_per_mm"], 34700)
+                self.assertIn("34554.96", " ".join(row["warnings"]).replace(",", ""))
+                self.assertEqual(row["counts_per_mm"], 34554.96)
 
     def test_unilateral_sentinel_and_excessive_limits_rejected(self):
         self.dll.CC_GetStageAxisMaxPos.return_value = 2147483647
@@ -211,9 +241,24 @@ class MotionTests(unittest.TestCase):
         self.m.move("X", 1.0)
         self.dll.CC_MoveToPosition.assert_not_called()
         self.error_counts = 1
-        self.assertAlmostEqual(self.m.move("Z", 1.1), 38171 / 34700)
-        self.dll.CC_MoveToPosition.assert_called_once_with(b"27000003", 38170)
+        self.assertAlmostEqual(self.m.move("Z", 1.1), 38011 / 34554.96)
+        self.dll.CC_MoveToPosition.assert_called_once_with(b"27000003", 38010)
         self.dll.CC_StopImmediate.assert_not_called()
+
+    def test_z825b_uses_fractional_scale_before_rounding_the_target(self):
+        self.assertEqual(motion.COUNTS_PER_MM, 34554.96)
+        # 16 mm distinguishes the nominal factor from 34,555 rounded counts/mm.
+        with motion.Kinesis("unused", {a: (0, 18) for a in "XYZ"}, self.event) as stage:
+            self.assertAlmostEqual(stage.move("Z", 16), 552879 / 34554.96)
+        self.dll.CC_MoveToPosition.assert_called_once_with(b"27000003", 552879)
+
+    def test_legacy_qt_scale_is_rejected(self):
+        self.motor_params = 512, 67.7734375, 1
+        self.m.connect()
+        self.assertEqual(self.m.status()["Z"]["sdk_motor_params"]["counts_per_unit"], 34700)
+        with self.assertRaisesRegex(motion.MotionError, "calibration"):
+            self.m.move("Z", 1.1)
+        self.dll.CC_MoveToPosition.assert_not_called()
 
     def test_mismatch_stops_and_blocks_further_moves(self):
         self.m.connect()

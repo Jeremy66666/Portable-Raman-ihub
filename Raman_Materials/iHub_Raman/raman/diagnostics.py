@@ -2,7 +2,8 @@
 import json
 import os
 import subprocess
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import transfer
@@ -11,7 +12,7 @@ from .spectrometer import probe, Spectrometer
 from .workflow import MOTOR, DLL, identity
 
 
-def inspect():
+def inspect(*, verify_shutdown=False):
     result = dict(time=datetime.now().isoformat(timespec="seconds"), axes={}, sensor={}, errors=[])
     try:
         cmd = r"""[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -32,8 +33,21 @@ Select-Object FriendlyName,InstanceId,Status,@{n='Problem';e={[string]$_.Problem
         with Spectrometer(DLL) as device:
             result["sensor"] = device.info.copy()
             identity(device.info)
+            if verify_shutdown:
+                # Independent, read-only samples on a newly opened connection.
+                # Any enabled result or SDK error aborts recovery immediately.
+                checks = []
+                for _ in range(2):
+                    time.sleep(.10)
+                    device.verify_off()
+                    checks.append(dict(utc=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                                       steps=list(device.last_steps)))
+                result["off_checks"] = checks
     except Exception as e:
         result["errors"].append(f"Raman · {e}")
+        if verify_shutdown:
+            result["usb_ok"] = False
+            return result
     try:
         motors = Kinesis(MOTOR)
         result["serials"] = motors.enumerate()

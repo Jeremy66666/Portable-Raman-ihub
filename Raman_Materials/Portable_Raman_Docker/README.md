@@ -11,7 +11,7 @@ Use the installed folder `D:\PCL\Raman_Materials\Portable_Raman_Docker`. Start D
 
 The Compose project is `portable-raman`. The containers join the existing external network `ihub_internal_network` for access from iHub. RabbitMQ publishes only the loopback AMQP port on Windows. Management listens on loopback inside the broker container. The orchestrator publishes no host ports. Both images are pinned to the locally available digests used by this installation.
 
-The Windows instrument controller owns the USB devices. **Start_Services.cmd** does not open a device or submit work. Confirm end-to-end communication in [portable_Raman](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001) using **01 Raman Status**, then **02 Raman Simulation** for one iteration, then **01 Raman Status** again. A completed simulation reports four points and forty focus frames with no upload.
+The Windows instrument controller owns the USB devices. **Start_Services.cmd** does not open a device or submit work. Confirm end-to-end communication in [portable_Raman](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001) using **01 Raman Status**. The controller must be running and connected to the dedicated broker.
 
 ## Prepare the local environment
 

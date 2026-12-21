@@ -19,15 +19,16 @@ def feedback():
 class ManualPreviewTests(unittest.TestCase):
     def setUp(self):
         self.rows = feedback()
-        self.rows["X"].update(homed=True, counts=COUNTS_PER_MM, mm=1)
+        self.rows["X"].update(homed=True, counts=34555, mm=34555 / COUNTS_PER_MM)
 
     def test_both_step_directions_and_absolute_target(self):
-        for key, mm in (("+", 1.01), ("-", .99), ("move", 1.5)):
+        start = self.rows["X"]["mm"]
+        for key, mm, target in (("+", start + .01, 34901), ("-", start - .01, 34209), ("move", 1.5, 51832)):
             with self.subTest(key=key):
                 command = prepare("X", key, self.rows, step=".01", target="1.5", low="0", high="2")
-                self.assertEqual(command, ManualCommand("X", "move", COUNTS_PER_MM, mm, (0, 2)))
+                self.assertEqual(command, ManualCommand("X", "move", 34555, mm, (0, 2)))
                 self.assertIn(SERIALS["X"], command.confirmation())
-                self.assertIn(f"{round(mm * COUNTS_PER_MM):,}", command.confirmation())
+                self.assertIn(f"{target:,}", command.confirmation())
 
     def test_home_is_independent_of_step_target_and_scan_bounds(self):
         for axis in "XYZ":
@@ -54,7 +55,7 @@ class ManualPreviewTests(unittest.TestCase):
             prepare("Y", "+", self.rows, step=".01", low="0", high="2")
         self.rows["X"]["backlash_counts"] = 10
         with self.assertRaisesRegex(MotionError, "backlash"):
-            prepare("X", "move", self.rows, target="2", low="0", high="2")
+            prepare("X", "move", self.rows, target="1.9999", low="0", high="2")
 
     def test_invalid_mapping_fault_or_busy_axis_prevents_home(self):
         for change in (dict(serial="other"), dict(model="unknown"), dict(enabled=False),
@@ -116,12 +117,12 @@ class ManualWorkerTests(unittest.TestCase):
         self.assertFalse(self.ctl.usb["axes"]["X"]["homed"])
         step = prepare("Y", "+", self.ctl.usb["axes"], step=".01", low="0", high="2")
         final = feedback()
-        final["Y"].update(homed=True, counts=348, mm=348 / COUNTS_PER_MM)
+        final["Y"].update(homed=True, counts=347, mm=347 / COUNTS_PER_MM)
         self.stage.manual_move.return_value = final
         self.assertEqual(self.ctl.manual(step)["state"], "MOVING")
         self.joined("IDLE")
         self.stage.manual_move.assert_called_once_with("Y", step.target_mm, (0, 2), 1, progress=ANY)
-        self.assertEqual(self.ctl.usb["axes"]["Y"]["counts"], 348)
+        self.assertEqual(self.ctl.usb["axes"]["Y"]["counts"], 347)
         self.assertGreater(self.ctl.last_probe, 0)
 
     def test_stale_missing_changed_or_armed_station_never_opens_devices(self):

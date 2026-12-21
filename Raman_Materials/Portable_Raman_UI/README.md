@@ -34,7 +34,7 @@ Back up the existing Nginx template. Insert only the marked project location ins
 1. Start the dedicated UI with `docker compose up -d --wait` here. Leave the original ihub-ui and the PCL image in place. Refresh open browser tabs after deployment.
 2. Open the private project. Check that **Browse capabilities** lists one entry, **Portable_Raman**. Confirm the broker shown in a new Campaign is **Portable Raman Broker**. Inside a task group, use **+** and confirm the only instrument is **PORTABLE RAMAN**.
 3. Open the original PCL project and verify the original EBL and ALD entries and the original broker remain available.
-4. Use **01 Raman Status** and **02 Raman Simulation** to verify communication without moving equipment or uploading data.
+4. Use **01 Raman Status** to verify communication without moving equipment or uploading data.
 
 ## Installed routing
 

@@ -204,6 +204,8 @@ def _files(session):
     _require(data.get("status") == "COMPLETED" and data.get("simulated") is False
              and data.get("session_id") == session.name, "Only completed instrument scans can be uploaded.")
     names = ["completion.json", "dark.json", "spectra.csv"]
+    if "zero_search" in data:
+        names.append("z_search.csv")
     for kind in ("point", "focus"):
         count = data.get(kind + "_count")
         _require(type(count) is int and count > 0 and

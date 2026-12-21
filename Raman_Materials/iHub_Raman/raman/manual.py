@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 
-from .motion import SERIALS, COUNTS_PER_MM, _axis_limits, _target_counts
+from .motion import SERIALS, COUNTS_PER_MM, _axis_limits, _target_counts, software_limit_blocks
 
 
 @dataclass(frozen=True)
@@ -33,8 +33,8 @@ class ManualCommand:
             return
         if not row["homed"]:
             raise ValueError(f"Home {self.axis} before positioning it.")
-        if row.get("status_bits", 0) & 0xC:
-            raise ValueError(f"Controller software limit active on {self.axis}. Check the stage settings.")
+        if software_limit_blocks(row):
+            raise ValueError(f"Check the {self.axis} controller limit flags and stage settings.")
         if type(self.target_mm) not in (float, int) or not math.isfinite(self.target_mm):
             raise ValueError("Enter a finite target in mm.")
         limits = _axis_limits(self.axis, self.limits)

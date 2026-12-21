@@ -1,6 +1,6 @@
 """KDC101 via the x64 Kinesis C API. A single worker owns the three controllers.
 
-Opening starts readback only. Home is an explicit single-axis request. No
+Opening starts readback only. Home is a reviewed single-axis request. No
 enabling, setting changes or automatic retries. Coordinates are absolute
 controller counts from the established zero.
 """
@@ -10,26 +10,169 @@ import math
 import os
 import threading
 import time
+from collections import deque
 from functools import partial
 from pathlib import Path
 
-from .devices import SERIALS
+from .devices import SERIALS, ACTUATOR_SERIALS
+from .kdc_readback import read_configuration
 
 
-# RamanAutofocusTest.cpp and line_scan_plan.h for this particular apparatus.
-# Verify the *stages* and this scale locally before enabling movement.
-COUNTS_PER_MM = 34700
+# Thorlabs APT Host-Controller Communications Protocol, issue 44.1, p. 36.
+ACTUATOR_MODEL = "Z825B"
+COUNTS_PER_MM = 34554.96
 # Outermost historical commands, not the physical or safe travel of a stage.
 # In particular 20 mm was a single old positioning move, not a focus target.
 LEGACY_MAX_MM = {"X": 24.0, "Y": 24.0, "Z": 20.0}
 UNSET_STAGE_LIMITS = (-2147483648, 2147483647)
 POLL_MS = 100
 STALE_MS = 750
-POSITION_TOLERANCE = 35  # counts, about 1 um at the legacy scale
+POSITION_TOLERANCE = 35  # counts, about 1 um of actuator travel
+# The Qt worker uses five counts for stability. Apply the same small window
+# to the signed Z Home residual, never to a requested travel boundary.
+Z_HOME_TOLERANCE = 5
+Z_REVIEW_ONLY = "Small negative Z residual. Review Z Home before a search."
+READ_ONLY = "Read-only mode. Set software travel limits for all three axes."
+UNREFERENCED = "Axis has not been homed."
+# KDC101 feedback from the reference Z controller. This is
+# a settings fingerprint, never an instruction to write motor parameters.
+Z_HOME_PROFILE = dict(home_direction=2, home_switch=1, home_velocity=772970,
+                      home_offset=10366, cw_hardware=2, ccw_hardware=2)
+# The lower bound observed after LimitUpdated + Homed on this Z controller.
+# The upper field is still unset and must never be converted to travel in mm.
+Z_REFERENCE_BOUNDS = (-Z_HOME_PROFILE["home_offset"], UNSET_STAGE_LIMITS[1])
+# Observed input during CC_Home on the reference Z axis. The time bound is a station
+# watchdog for the switch transition, not a Kinesis timing specification.
+Z_REFERENCE_CONTACT = 0x01
+Z_RELEASE_TIMEOUT_S = 2.0
 
 
 class MotionError(RuntimeError):
     pass
+
+
+def at_z_home(row):
+    """Check a stationary zero readback while preserving the signed encoder value."""
+    return (row["serial"] == SERIALS["Z"] and row["homed"] and not row["moving"]
+            and not row["status_bits"] & 3 and not row["faults"]
+            and 0 <= row["age_ms"] < 2 * POLL_MS
+            and abs(row["counts"]) <= Z_HOME_TOLERANCE
+            and math.isclose(row["mm"] * COUNTS_PER_MM, row["counts"], abs_tol=1e-6))
+
+
+class _HomeFeedback:
+    """Keep the winning event and the rejected sample, without I/O during motion."""
+
+    def __init__(self):
+        self.started = time.monotonic()
+        self.samples = deque(maxlen=128)
+        self.summary = {"completion_received": False}
+
+    def note(self, phase, row=None):
+        elapsed = round((time.monotonic() - self.started) * 1000)
+        item = dict(elapsed_ms=elapsed, phase=phase)
+        if phase == "CC_Home accepted":
+            self.summary["accepted_ms"] = elapsed
+        if phase == "Homed (2,0)":
+            self.summary.update(completion_received=True, completion_ms=elapsed)
+        if row is not None:
+            bits = row["status_bits"]
+            count = row["counts"]
+            item.update(counts=count, status_hex=f"0x{bits:08X}", age_ms=row["age_ms"],
+                        bounds_counts=[row["stage_min_counts"], row["stage_max_counts"]],
+                        homing=bool(bits & 0x200), homed=row["homed"], moving=row["moving"],
+                        contacts=bits & 3, software_flags=bits & 12)
+            self.summary["minimum_counts"] = min(count, self.summary.get("minimum_counts", count))
+            self.summary["max_age_ms"] = max(row["age_ms"], self.summary.get("max_age_ms", 0))
+            if bits & 3:
+                self.summary.setdefault("first_contact", item)
+            if phase == "seeking" and self.samples:
+                previous = self.samples[-1]
+                if (previous.get("status_hex") == item["status_hex"]
+                        and previous["phase"] == phase and elapsed - previous["elapsed_ms"] < POLL_MS
+                        and row["age_ms"] < 2 * POLL_MS):
+                    return
+        self.samples.append(item)
+
+
+def active_limits(rows):
+    """Homed and hardware limit are independent bits on the KDC101."""
+    return [a for a in SERIALS if rows.get(a, {}).get("status_bits", 0) & 3]
+
+
+def software_limit_blocks(row):
+    """Interpret the software indicator using this connection's KDC101 settings.
+
+    APT issue 44.1 pp. 75–76, 126 separates the flags from the stop policy.
+    Never infer mechanical travel or a permissible direction from these values.
+    Hardware contact (bits 0/1) is checked separately on every axis.
+    """
+    flags = row.get("status_bits", 0) & 0xC
+    if not flags:
+        return False
+    cfg = row.get("controller_configuration")
+    fields = ("soft_mode", "cw_hardware", "ccw_hardware", "ccw_position", "cw_position",
+              "home_direction", "home_switch", "home_velocity", "home_offset")
+    if not isinstance(cfg, dict) or any(type(cfg.get(k)) is not int for k in fields):
+        return True
+    # Only the validated linear, make-on-contact setup used by this station.
+    # Both flags at once, missing data and stop modes remain blocking.
+    return not (
+        flags in (4, 8) and row.get("model") == "KDC101"
+        and row.get("travel_mode") == 1 and row.get("serial") in SERIALS.values()
+        and "error" not in cfg and cfg["soft_mode"] == 1
+        and cfg["cw_hardware"] == cfg["ccw_hardware"] == 2
+        and 0 <= cfg["ccw_position"] < cfg["cw_position"] < 0xFFFFFFFF
+        and cfg["home_direction"] in (1, 2) and cfg["home_switch"] in (1, 4)
+        and cfg["home_velocity"] > 0 and cfg["home_offset"] >= 0
+    )
+
+
+def software_limits(rows):
+    """Axes with a blocking software limit or an ambiguous indication."""
+    return [a for a in SERIALS if software_limit_blocks(rows.get(a, {}))]
+
+
+def home_snapshot(rows, *, from_zero):
+    """Bind the local review to actual encoder readings and the Z home settings."""
+    if set(rows) != set(SERIALS):
+        raise MotionError("Check all three axes before Z Home.")
+    for axis, serial in SERIALS.items():
+        row = rows[axis]
+        allowed = {READ_ONLY}
+        if axis == "Z" and from_zero:
+            allowed.add(UNREFERENCED)
+            if at_z_home(row):
+                allowed.add(Z_REVIEW_ONLY)
+        issues = [s for s in row["issues"] if s not in allowed]
+        if (row["serial"] != serial or row["model"] != "KDC101" or row["travel_mode"] != 1
+                or not row["enabled"] or row["moving"] or row["faults"] or issues
+                or row["status_bits"] & 3 or software_limit_blocks(row)
+                or not 0 <= row["age_ms"] < 2 * POLL_MS
+                or (not row["homed"] and UNREFERENCED not in allowed)):
+            raise MotionError(f"Cannot home Z. Check {axis}. " + " ".join(issues))
+    z = rows["Z"]
+    cfg = z["controller_configuration"]
+    if ("error" in cfg or any(cfg.get(k) != v for k, v in Z_HOME_PROFILE.items())
+            or not z["stage_min_counts"] <= 0 <= z["stage_max_counts"]):
+        raise MotionError("The Z home profile or controller limits differ from the station setup.")
+    if from_zero and z["backlash_counts"]:
+        raise MotionError("Z backlash compensation could cross zero. Search blocked.")
+    return dict(counts={a: rows[a]["counts"] for a in SERIALS}, z_homed=z["homed"],
+                z_settings=cfg.copy(), backlash={a: rows[a]["backlash_counts"] for a in SERIALS})
+
+
+def limit_note(bits, configuration):
+    """The DCServo header and the general APT table disagree about bits 2 and 3."""
+    flags = bits & 0xC
+    mode = configuration.get("soft_mode")
+    if not flags:
+        return ""
+    if mode in (1, 0x81):
+        return f"Limit flag 0x{flags:X} with soft mode Ignore. Verify stage settings before positioning."
+    if mode in (2, 3, 0x82, 0x83):
+        return "Controller software limit active. Verify the stage settings."
+    return f"Unverified software limit flag 0x{flags:X}. Check the stage settings."
 
 
 def _load(dll_dir):
@@ -130,8 +273,20 @@ def _target_counts(axis, row, mm, limits):
 class Kinesis:
     """One active move at a time. Cancel from another thread via cancel.set()."""
 
-    def __init__(self, dll_dir, limits=None, cancel=None, timeout=30.0):
-        self._limits = _limits(limits)
+    def __init__(self, dll_dir, limits=None, cancel=None, timeout=30.0, *, locked_xy=None):
+        self._locked = {}
+        if locked_xy is None:
+            self._limits = _limits(limits)
+        else:
+            if (not isinstance(locked_xy, dict) or set(locked_xy) != {"X", "Y"}
+                    or any(type(c) is not int or not 0 <= c <= LEGACY_MAX_MM[a] * COUNTS_PER_MM
+                           for a, c in locked_xy.items())
+                    or not isinstance(limits, dict) or set(limits) != {"Z"}):
+                raise MotionError("Z-only motion requires two fixed encoder readings and Z bounds.")
+            self._limits = {"Z": _axis_limits("Z", limits["Z"])}
+            if self._limits["Z"][0] != 0:
+                raise MotionError("Z-only search must start at zero.")
+            self._locked = locked_xy.copy()
         self.cancel = cancel if cancel is not None else threading.Event()
         self.timeout = _number(timeout)
         if self.timeout <= 0:
@@ -141,6 +296,10 @@ class Kinesis:
         self._polling = set()
         self._models = {}
         self._params = {}
+        self._configuration = {}
+        self._z_home_window = False
+        self._z_bounds = None
+        self._z_reference_update = False
         self._fault = False
 
     def enumerate(self):
@@ -204,6 +363,7 @@ class Kinesis:
             self._wait(1.0)  # asynchronous settings and initial status replies
             for axis, serial in self._opened.items():
                 self._models[axis] = self._model(serial)
+            self._configuration = read_configuration(self._dll, self._opened, self._wait)
             self.status()
             return self
         except BaseException:
@@ -226,6 +386,10 @@ class Kinesis:
         self._polling.clear()
         self._models.clear()
         self._params.clear()
+        self._configuration.clear()
+        self._z_home_window = False
+        self._z_bounds = None
+        self._z_reference_update = False
         if errors:
             raise MotionError("Failed to close motor connections. " + ", ".join(errors))
 
@@ -248,6 +412,15 @@ class Kinesis:
         mode = dll.CC_GetMotorTravelMode(serial)
         homed, enabled = bool(bits & 0x400), bool(bits & 0x80000000)
         moving = bool(bits & 0x2F0)  # includes jog and homing
+        if axis == "Z" and (moving or abs(count) > Z_HOME_TOLERANCE):
+            self._z_home_window = False
+        # Only a fresh, stationary Home reading can straddle nominal zero.
+        # No target, stored coordinate, switch or hardware setting is changed.
+        residual = (axis == "Z" and -Z_HOME_TOLERANCE <= count < 0
+                    and homed and enabled and not moving and not bits & 3
+                    and age.value < 2 * POLL_MS)
+        at_reference = residual and bool(self._locked) and self._z_home_window
+        check_count = 0 if at_reference else count
         issues = []
         warnings = []
         if model.upper() != "KDC101":
@@ -257,7 +430,7 @@ class Kinesis:
         # Never ask Kinesis for conversion parameters without a usable profile.
         # Invalidate the cache if the profile changes or disappears.
         configured = (UNSET_STAGE_LIMITS[0] < low < high < UNSET_STAGE_LIMITS[1])
-        if configured and low <= count <= high and mode == 1 and model.upper() == "KDC101":
+        if configured and low <= check_count <= high and mode == 1 and model.upper() == "KDC101":
             if axis not in self._params or self._params[axis][:2] != (low, high):
                 self._params[axis] = (low, high, self._motor_params(serial))
             params = self._params[axis][2].copy()
@@ -266,9 +439,9 @@ class Kinesis:
             params = {"result": None, "counts_per_unit": None, "reason": "no_valid_profile"}
         scale = params["counts_per_unit"]
         if scale is None:
-            warnings.append("No valid SDK scale. Verify the legacy calibration of 34700 counts/mm on the stage.")
+            warnings.append(f"No SDK scale. Verify the {ACTUATOR_MODEL} actuator and nominal {COUNTS_PER_MM} counts/mm at the station.")
         elif not math.isclose(scale, COUNTS_PER_MM, abs_tol=0.5):
-            issues.append(f"The SDK scale of {scale:g} counts/mm differs from the legacy calibration of {COUNTS_PER_MM} counts/mm.")
+            issues.append(f"The SDK scale of {scale:.8g} counts/mm differs from the {ACTUATOR_MODEL} calibration of {COUNTS_PER_MM} counts/mm.")
         if not enabled:
             issues.append("Axis is disabled.")
         # KDC101 status flags in the Thorlabs APT Communications Protocol, p. 126.
@@ -278,31 +451,59 @@ class Kinesis:
         # unlike homing status and position limits, always block an action.
         faults = issues.copy()
         if not homed:
-            issues.append("Axis has not been homed.")
+            issues.append(UNREFERENCED)
         if bits & 3:
-            issues.append("A hardware limit switch is active.")
+            issues.append(f"A hardware limit switch is active (0x{bits & 3:X}).")
+        configuration = self._configuration.get(axis, {})
+        feedback = dict(serial=serial.decode(), model=model, status_bits=bits,
+                        travel_mode=mode, controller_configuration=configuration.copy())
+        if bits & 0xC:
+            if software_limit_blocks(feedback):
+                issues.append(limit_note(bits, configuration))
+            else:
+                warnings.append(f"Software flag 0x{bits & 0xC:X} in Ignore mode. "
+                                "Host travel bounds are required for positioning.")
         # Kinesis can expose the full signed integer range before any explicit
         # stage profile is loaded. This says nothing about mechanical clearance.
         if (low, high) == UNSET_STAGE_LIMITS:
             warnings.append("Controller travel limits are unset. Verify the software limits for all three axes on site.")
             if not self._limits:
-                issues.append("Read-only mode. Set software travel limits for all three axes.")
-        elif not configured or not low <= count <= high:
-            issues.append("Invalid controller travel limits or position outside those limits.")
-        if self._limits:
+                issues.append(READ_ONLY)
+        elif (axis == "Z" and self._z_reference_update and self._locked
+              and (low, high) == Z_REFERENCE_BOUNDS):
+            # Keep the physical reference and enforce the independently reviewed
+            # host interval below. No SDK upper travel or scale is inferred.
+            if count < low:
+                issues.append("Z is below the controller reference limit.")
+            warnings.append("Z upper travel is unavailable. The reviewed host stop applies.")
+        elif configured and residual and not self._limits and low == 0:
+            issues.append(Z_REVIEW_ONLY)
+        elif not configured:
+            issues.append(f"Invalid controller travel limits [{low}, {high}] counts.")
+        elif not low <= check_count <= high:
+            issues.append(f"Position {count} counts outside controller travel limits [{low}, {high}].")
+        if axis == "Z" and self._z_bounds is not None and (low, high) != self._z_bounds:
+            issues.append("Z controller bounds changed after the Home readback.")
+        if axis in self._locked:
+            if abs(count - self._locked[axis]) > 5:
+                issues.append(f"Locked {axis} position changed.")
+        elif self._limits:
             lo, hi = self._limits[axis]
+            if self._locked and dll.CC_GetBacklash(serial) != 0:
+                issues.append("Z backlash compensation could cross zero.")
             if configured and not low / COUNTS_PER_MM <= lo < hi <= high / COUNTS_PER_MM:
                 issues.append("Software limits exceed the controller travel limits.")
-            if not lo <= count / COUNTS_PER_MM <= hi:
+            if not lo <= check_count / COUNTS_PER_MM <= hi:
                 issues.append("Current position is outside the safe travel limits.")
-        return dict(serial=serial.decode(), model=model, counts=count, mm=count / COUNTS_PER_MM,
-                    status_bits=bits, homed=homed, enabled=enabled, moving=moving,
+        return dict(**feedback, counts=count, mm=count / COUNTS_PER_MM,
+                    homed=homed, enabled=enabled, moving=moving,
+                    expected_actuator=ACTUATOR_MODEL, expected_actuator_serial=ACTUATOR_SERIALS[axis],
                     stage_min_counts=low, stage_max_counts=high, controller_limits_set=configured,
                     min_mm=low / COUNTS_PER_MM if configured else None,
                     max_mm=high / COUNTS_PER_MM if configured else None,
                     software_limits_mm=self._limits.get(axis), warnings=warnings,
                     sdk_motor_params=params, counts_per_mm=COUNTS_PER_MM,
-                    backlash_counts=dll.CC_GetBacklash(serial), travel_mode=mode,
+                    backlash_counts=dll.CC_GetBacklash(serial),
                     ready=not (moving or issues or self._fault), issues=issues, faults=faults, age_ms=age.value)
 
     def status(self):
@@ -313,16 +514,19 @@ class Kinesis:
     def positions(self):
         return {a: row["mm"] for a, row in self.status().items()}
 
-    def _check(self, active=None):
+    def _check(self, active=None, *, rows=None):
         if self._fault:
             raise MotionError("The previous move failed. Verify the position and homing status on site before reconnecting.")
         if not self._limits:
             raise MotionError("Read-only mode. Set software travel limits for all three axes.")
         self._wait()
-        rows = self.status()
+        if rows is None:
+            rows = self.status()
         for axis, row in rows.items():
             if row["issues"]:
                 raise MotionError(axis + " axis. " + " ".join(row["issues"]))
+            if active is None and row["age_ms"] >= 2 * POLL_MS:
+                raise MotionError(f"The {axis} controller feedback is stale.")
             if row["moving"] and axis != active:
                 raise MotionError(f"The {axis} axis is still moving.")
         return rows
@@ -369,8 +573,8 @@ class Kinesis:
         else:
             if not row["homed"]:
                 raise MotionError(f"Home {axis} before moving it.")
-            if bits & 0xC:
-                raise MotionError(f"Controller software limit active on {axis}. Check the stage settings.")
+            if software_limit_blocks(row):
+                raise MotionError(f"{axis} limit check. " + limit_note(bits, row["controller_configuration"]))
             lo, hi = limits
             if row["controller_limits_set"] and not row["min_mm"] <= lo < hi <= row["max_mm"]:
                 raise MotionError(f"The {axis} software limits exceed the controller travel limits.")
@@ -387,6 +591,125 @@ class Kinesis:
             raise MotionError(f"The {axis} controller does not support homing.")
         check = partial(self._manual_check, axis, baseline=rows)
         return self._execute(axis, 0, check, home=True, progress=progress)
+
+    def home_for_focus(self, reviewed, verify_off, *, diagnostics=None):
+        """One Z seek in a bounded scan session. Never send commands to X or Y."""
+        if self._fault or not self._limits or self._limits["Z"][0] != 0:
+            raise MotionError("Z Home requires a reviewed path through zero.")
+        self._configuration = read_configuration(self._dll, self._opened, self._wait)
+        verify_off()
+        if not self._dll.CC_CanHome(self._opened["Z"]):
+            raise MotionError("The Z controller cannot home.")
+        self._z_home_window = bool(self._locked)
+        try:
+            initial = self.status()
+        finally:
+            self._z_home_window = False
+        if home_snapshot(initial, from_zero=bool(self._locked)) != reviewed:
+            raise MotionError("Position or settings changed since review. Z Home cancelled.")
+        trace = _HomeFeedback()
+        trace.note("before", initial["Z"])
+        before = initial["Z"]["stage_min_counts"], initial["Z"]["stage_max_counts"]
+        tolerance = Z_HOME_TOLERANCE if self._locked else 0
+        trace.summary["zero_tolerance_counts"] = tolerance
+        saw_seek = False
+        contact_at = contact_counts = None
+        released = False
+        settings_checked = False
+
+        def check(active=None):
+            nonlocal saw_seek, contact_at, contact_counts, released, settings_checked
+            # Only Z can seek its physical switch outside the scan coordinates.
+            # Require the ordinary scan checks as soon as the seek finishes.
+            if active is None and trace.summary["completion_received"] and not settings_checked:
+                self._z_home_window = bool(self._locked)
+                # A single observed tightening of previously unset bounds. This
+                # is scoped to one locally reviewed Z-only Home and connection.
+                self._z_reference_update = bool(
+                    self._locked and before == UNSET_STAGE_LIMITS
+                    and trace.summary.get("limit_updated") and released
+                    and reviewed["z_settings"]["home_offset"] == Z_HOME_PROFILE["home_offset"]
+                    and reviewed["backlash"]["Z"] == 0)
+            rows = self.status()
+            z = rows["Z"]
+            trace.note("seeking" if active == "Z" else "settled", z)
+            if active is None:
+                self._check(rows=rows)
+                if self._locked and not at_z_home(z):
+                    raise MotionError(f"Unconfirmed Z Home at {z['counts']} counts (±{tolerance} required).")
+                if z["backlash_counts"] != initial["Z"]["backlash_counts"]:
+                    raise MotionError("Z backlash changed during Home.")
+                bounds = z["stage_min_counts"], z["stage_max_counts"]
+                reference_only = self._z_reference_update and bounds == Z_REFERENCE_BOUNDS
+                finite_range = (self._locked and before == UNSET_STAGE_LIMITS
+                                and trace.summary.get("limit_updated") and z["controller_limits_set"]
+                                and z["min_mm"] <= 0 and z["max_mm"] >= self._limits["Z"][1])
+                if bounds != before and not (reference_only or finite_range):
+                    raise MotionError(f"Unexpected change to Z bounds from {before} to {bounds}.")
+                self._z_bounds = bounds
+                trace.summary.update(reference_lower_only=reference_only,
+                                     host_z_limits_mm=self._limits["Z"])
+            for a, row in rows.items():
+                if a in "XY":
+                    if (not row["ready"] or row["age_ms"] >= 2 * POLL_MS or
+                            abs(row["counts"] - reviewed["counts"][a]) > 5):
+                        raise MotionError(f"Unexpected {a} feedback during Z Home. "
+                                          f"{row['counts']} counts, 0x{row['status_bits']:08X}, {row['age_ms']} ms.")
+            # The switch is offset from zero. A negative encoder value during
+            # CC_Home is not a target and must never become a valid scan move.
+            bits = z["status_bits"]
+            contacts = bits & 3
+            reasons = list(z["faults"])
+            # During this controller's own reversal, Homing can clear before
+            # the input releases. Like the Qt worker, wait for (2, 0). Never
+            # issue a second command or use this exception during a scan.
+            now = time.monotonic()
+            if active == "Z" and bits & 0x200 and not z["homed"]:
+                saw_seek = True
+            if contacts:
+                if (active != "Z" or contacts != Z_REFERENCE_CONTACT or not saw_seek
+                        or released or z["homed"]):
+                    reasons.append("Unexpected Z switch contact.")
+                elif contact_at is None:
+                    contact_at, contact_counts = now, z["counts"]
+                    trace.note("reference contact", z)
+                elif now - contact_at >= Z_RELEASE_TIMEOUT_S:
+                    reasons.append("Z reference switch did not release within 2 s.")
+                elif z["counts"] < contact_counts - POSITION_TOLERANCE:
+                    reasons.append("Z continued past the reference contact.")
+            elif contact_at is not None and not released:
+                released = True
+                trace.summary["contact_duration_ms"] = round((now - contact_at) * 1000)
+                trace.note("switch released", z)
+            if bits & 0xC0:
+                reasons.append("Unexpected jog.")
+            if software_limit_blocks(z):
+                reasons.append("Blocking software limit.")
+            if z["age_ms"] >= 2 * POLL_MS:
+                reasons.append("Stale controller feedback.")
+            if reasons:
+                trace.note("rejected", z)
+                raise MotionError(f"Z Home stopped. {' '.join(reasons)} "
+                                  f"Z {z['counts']} counts, flags 0x{bits:08X}, age {z['age_ms']} ms.")
+            if active is None:
+                # Catch late stop/error messages during settling. Re-read the
+                # settings once while stationary, before the final zero check.
+                serial = self._opened["Z"]
+                self._completed(serial, 0, home_trace=trace)
+                if not settings_checked:
+                    cfg = read_configuration(self._dll, {"Z": serial}, self._wait)["Z"]
+                    trace.summary["post_home_settings"] = cfg
+                    if "error" in cfg or cfg != reviewed["z_settings"]:
+                        raise MotionError("Cannot verify unchanged Z limit and Home settings.")
+                    self._configuration["Z"] = cfg
+                    settings_checked = True
+            return rows
+
+        try:
+            return self._execute("Z", 0, check, home=True, tolerance=tolerance, timeout=90., trace=trace)
+        finally:
+            if diagnostics is not None:
+                diagnostics.update(trace.summary, samples=list(trace.samples))
 
     def manual_move(self, axis, target_mm, limits, expected_counts, *, progress=None):
         """Position one referenced axis from the operator's confirmed readback."""
@@ -406,16 +729,29 @@ class Kinesis:
         return self._execute(axis, target, check, progress=progress,
                              tolerance=min(POSITION_TOLERANCE, distance - 1))
 
-    def _completed(self, serial, expected_id=1):
+    def _completed(self, serial, expected_id=1, *, home_trace=None):
         dll = self._dll
         mt, mi, data = c.c_uint16(), c.c_uint16(), c.c_uint32()
         done = False
         for _ in range(min(64, dll.CC_MessageQueueSize(serial))):
             if not dll.CC_GetNextMessage(serial, c.byref(mt), c.byref(mi), c.byref(data)):
                 break
+            if home_trace is not None:
+                # Kinesis GenericMotor: Homed=0, Moved=1, Stopped=2,
+                # LimitUpdated=3. The last is a notification during Z Home.
+                # Keep consuming this batch, including any stop after Homed.
+                if (mt.value, mi.value) in ((0, 3), (0, 4), (0, 5), (3, 0)):
+                    raise MotionError(f"Device error or reset during Z Home ({mt.value},{mi.value}).")
+                if mt.value == 2:
+                    home_trace.note(f"motor ({mt.value},{mi.value}) data={data.value}")
+                    if expected_id == 0 and mi.value == 3:
+                        home_trace.summary["limit_updated"] = True
+                        continue
             if mt.value == 2:
                 if mi.value == expected_id:
                     done = True
+                    if home_trace is not None and not home_trace.summary["completion_received"]:
+                        home_trace.note("Homed (2,0)")
                 elif mi.value in (0, 1, 2, 3):
                     raise MotionError(f"Unexpected motor message (2,{mi.value}). Move interrupted.")
         return done
@@ -424,6 +760,8 @@ class Kinesis:
         """Move one axis absolutely. Return measured mm only after confirmed arrival."""
         if axis not in SERIALS:
             raise MotionError("Unknown axis.")
+        if axis in self._locked:
+            raise MotionError(f"{axis} is locked for Z-only acquisition.")
         mm = _number(mm)
         row = self.check_ready()[axis]
         target = _target_counts(axis, row, mm, self._limits[axis])
@@ -432,31 +770,40 @@ class Kinesis:
         return self._execute(axis, target, self._check)[axis]["mm"]
 
     def _execute(self, axis, target, check, *, home=False, progress=None,
-                 tolerance=POSITION_TOLERANCE):
+                 tolerance=POSITION_TOLERANCE, timeout=None, trace=None):
         """Issue one command and require both a matching event and position feedback."""
         serial = self._opened[axis]
         self._dll.CC_ClearMessageQueue(serial)
-        deadline = time.monotonic() + self.timeout
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
         action = "homing" if home else "move"
         next_update = 0
         self._wait()
         try:
             if home:
                 _ok(self._dll.CC_Home(serial), f"{axis} CC_Home")
+                if trace is not None:
+                    trace.note("CC_Home accepted")
             else:
                 _ok(self._dll.CC_MoveToPosition(serial, target), f"{axis} CC_MoveToPosition")
             while True:
                 self._wait(0.02)
                 if time.monotonic() >= deadline:
                     raise MotionError(f"The {axis} {action} timed out.")
+                # Read the queued Home event before interpreting the cached
+                # flags as an in-progress seek. Completion still requires both
+                # stationary samples below with all scan interlocks restored.
+                if home and self._completed(serial, 0, home_trace=trace):
+                    break
                 rows = check(active=axis)
                 if progress and time.monotonic() >= next_update:
                     progress(rows)
                     next_update = time.monotonic() + POLL_MS / 1000
-                if self._completed(serial, 0 if home else 1):
+                if not home and self._completed(serial, 1):
                     break
-            # A completion message alone does not establish position.
-            self._wait(2 * POLL_MS / 1000)
+            # The original Qt worker (homeAxisAndConfirm) lets the actuator
+            # settle for 500 ms after (2, 0). Keep cancellation and the stricter
+            # final checks, without its automatic second Home command.
+            self._wait(0.5 if home else 2 * POLL_MS / 1000)
             rows = check()
             first = rows[axis]["counts"]
             if home:
@@ -479,6 +826,8 @@ class Kinesis:
                 _ok(self._dll.CC_StopImmediate(serial), f"{axis} CC_StopImmediate")
                 time.sleep(2 * POLL_MS / 1000)
                 stopped = self._read(axis, serial)
+                if trace is not None:
+                    trace.note("after stop", stopped)
                 if stopped["moving"] or stopped["age_ms"] >= 2 * POLL_MS:
                     raise MotionError("No recent feedback confirming the axis has stopped.")
             except Exception as stop_error:

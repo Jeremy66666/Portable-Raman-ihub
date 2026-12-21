@@ -27,6 +27,10 @@ class InterfaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_plan(self.values,dict(self.rows,Z={"homed":False}),axis)
 
+    def test_selection_is_carried_into_scan(self):
+        for mode in ("silicon","broadband"):
+            self.assertEqual(parse_plan(dict(self.values,focus_mode=mode),self.rows).focus_mode,mode)
+
     def test_local_peak_summary(self):
         stage=DemoStage(DEMO)
         spectrum=DemoSensor(stage).capture(dark=False)

@@ -89,8 +89,8 @@ class ManualMotionTests(unittest.TestCase):
             self.m.home("X")
 
     def test_home_rejects_configured_range_excluding_zero(self):
-        self.dll.CC_GetStageAxisMinPos.return_value = 347
-        self.dll.CC_GetStageAxisMaxPos.return_value = 69400
+        self.dll.CC_GetStageAxisMinPos.return_value = 346
+        self.dll.CC_GetStageAxisMaxPos.return_value = 69110
         with self.assertRaisesRegex(motion.MotionError, "exclude zero"):
             self.m.home("Z")
         self.dll.CC_Home.assert_not_called()
@@ -160,9 +160,9 @@ class ManualMotionTests(unittest.TestCase):
         rows = self.m.manual_move("Z", 0.02, (0, 1), 0, progress=updates.append)
         self.assertEqual(updates[-1], rows)
         self.assertFalse(rows["Y"]["homed"])
-        self.assertEqual(rows["Z"]["counts"], 694)
-        self.m.manual_move("Z", 0.01, (0, 1), 694)
-        self.assertEqual(self.dll.CC_MoveToPosition.call_args_list, [call(Z, 694), call(Z, 347)])
+        self.assertEqual(rows["Z"]["counts"], 691)
+        self.m.manual_move("Z", 0.01, (0, 1), 691)
+        self.assertEqual(self.dll.CC_MoveToPosition.call_args_list, [call(Z, 691), call(Z, 346)])
         self.dll.CC_Home.assert_not_called()
         self.dll.CC_StopImmediate.assert_not_called()
 
@@ -179,7 +179,7 @@ class ManualMotionTests(unittest.TestCase):
         for mm in (0, 1e-6, float("inf"), False, -0.1):
             with self.subTest(mm=mm), self.assertRaises(motion.MotionError):
                 self.m.manual_move("Z", mm, (0, 1), 0)
-        self.dll.CC_GetBacklash.return_value = 347
+        self.dll.CC_GetBacklash.return_value = 346
         with self.assertRaisesRegex(motion.MotionError, "backlash"):
             self.m.manual_move("Z", 0.999, (0, 1), 0)
         self.dll.CC_MoveToPosition.assert_not_called()
@@ -195,10 +195,10 @@ class ManualMotionTests(unittest.TestCase):
         self.dll.CC_GetStageAxisMinPos.return_value = 0
         with self.assertRaisesRegex(motion.MotionError, "Invalid controller"):
             self.m.manual_move("Z", 0.01, (0, 1), 0)
-        self.dll.CC_GetStageAxisMaxPos.return_value = 34700
+        self.dll.CC_GetStageAxisMaxPos.return_value = 34555
         with self.assertRaisesRegex(motion.MotionError, "exceed"):
             self.m.manual_move("Z", 0.01, (0, 2), 0)
-        self.dll.CC_GetStageAxisMaxPos.return_value = 69400
+        self.dll.CC_GetStageAxisMaxPos.return_value = 69110
         self.motor_params = 512, 67, 1
         with self.assertRaisesRegex(motion.MotionError, "calibration"):
             self.m.manual_move("Z", 0.01, (0, 1), 0)
@@ -225,8 +225,17 @@ class ManualMotionTests(unittest.TestCase):
         self._reference_z()
         self.error_counts = 1
         with self.assertRaisesRegex(motion.MotionError, "safe travel"):
-            self.m.manual_move("Z", 1, (0, 1), 0)
+            self.m.manual_move("Z", 34554 / 34554.96, (0, 1), 0)
+        self.dll.CC_MoveToPosition.assert_called_once_with(Z, 34554)
         self.dll.CC_StopImmediate.assert_called_once_with(Z)
+
+    def test_manual_rounding_cannot_cross_upper_limit(self):
+        self._reference_z()
+        # The nearest integer target for 1 mm lies just beyond a 1 mm limit.
+        with self.assertRaisesRegex(motion.MotionError, "safe travel"):
+            self.m.manual_move("Z", 1, (0, 1), 0)
+        self.dll.CC_MoveToPosition.assert_not_called()
+        self.dll.CC_StopImmediate.assert_not_called()
 
     def test_manual_rejects_home_completion(self):
         self._reference_z()
@@ -248,7 +257,7 @@ class ManualMotionTests(unittest.TestCase):
         self.event.wait.side_effect = lambda delay: self.dll.CC_MoveToPosition.called
         with self.assertRaisesRegex(motion.MotionError, "canceled"):
             self.m.manual_move("Z", 0.01, (0, 1), 0)
-        self.dll.CC_MoveToPosition.assert_called_once_with(Z, 347)
+        self.dll.CC_MoveToPosition.assert_called_once_with(Z, 346)
         self.dll.CC_StopImmediate.assert_called_once_with(Z)
 
 

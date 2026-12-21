@@ -116,6 +116,8 @@ class Chart(tk.Canvas):
         if self.frame:
             if self.kind != "Acquisition" or focus:
                 title=("Autofocus curve" if focus else "Raman Spectrum")+"  —  "+self.kind
+            if self.frame.get("focus_mode")=="silicon":
+                title+="   ·   Si 520.7"
             if self.frame.get("xy_index"):
                 title+=f"   ·   XY {self.frame['xy_index']}   ·   {self.frame['phase'].capitalize()}"
         simulated=self.frame and (self.frame.get("simulated") is True or "simulation" in self.kind.lower())
@@ -123,7 +125,10 @@ class Chart(tk.Canvas):
         if simulated:
             note="SIMULATION   ·   No sample measured"
             if not focus and w>=520:
-                note="SIMULATION   ·   Test peaks at 1002 and 1580 cm⁻¹   ·   No sample measured"
+                if self.frame.get("focus_mode")=="silicon":
+                    note="SIMULATION   ·   Synthetic Si and interference   ·   No sample measured"
+                elif self.frame.get("focus_mode","broadband")=="broadband":
+                    note="SIMULATION   ·   Test peaks at 1002 and 1580 cm⁻¹   ·   No sample measured"
             self.create_text(w/2,45,text=note,font=BASE,fill="black")
         self.create_text((left+right)/2,h-21,text="Z position (mm)" if focus else "Raman shift (cm⁻¹)",
                          font=LARGE,fill="black")

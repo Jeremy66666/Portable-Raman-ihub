@@ -30,7 +30,7 @@ class AppearanceTests(unittest.TestCase):
         options = ("background foreground fieldbackground selectbackground selectforeground "
                    "bordercolor focuscolor lightcolor darkcolor troughcolor arrowcolor "
                    "indicatorbackground indicatorforeground").split()
-        for name in ("TLabel", "Alert.TLabel", "TButton", "Stop.TButton", "TEntry", "TCombobox",
+        for name in ("TLabel", "Alert.TLabel", "TButton", "TEntry", "TCombobox",
                      "TCheckbutton", "TLabelframe.Label", "Vertical.TScrollbar", "Horizontal.TProgressbar"):
             self.regular(self.style.lookup(name, "font"))
             for state in ((), ("pressed",), ("active",), ("focus",), ("disabled",),
@@ -38,8 +38,17 @@ class AppearanceTests(unittest.TestCase):
                 with self.subTest(widget=name, state=state):
                     for item in options:
                         self.gray(self.style.lookup(name, item, state))
-        self.assertNotEqual(self.style.lookup("Stop.TButton", "background"),
-                            self.style.lookup("TButton", "background"))
+    def test_stop_and_indicators_stay_light(self):
+        self.assertEqual(self.ui.stop_btn["style"], "TButton")
+        for name in ("TButton", "Alert.TLabel", "Horizontal.TProgressbar", "TEntry", "TCombobox"):
+            for state in ((), ("active",), ("pressed",), ("disabled",), ("focus",)):
+                for prop in ("background", "selectbackground"):
+                    color=self.style.lookup(name,prop,state)
+                    self.assertGreaterEqual(min(self.root.winfo_rgb(color)),180*257,(name,prop,state))
+        for log in (self.ui.laser, self.ui.raman):
+            self.assertEqual(log.box.tag_cget("error","background"),log.box["background"])
+            self.assertEqual(log.box.tag_cget("error","foreground"),log.box["foreground"])
+            self.assertGreaterEqual(min(self.root.winfo_rgb(log.box["selectbackground"])),180*257)
 
     def test_normal_text_and_neutral_logs(self):
         def check(parent):

@@ -57,8 +57,8 @@ class Raman(IntersectBaseCapabilityImplementation):
 
     @intersect_message()
     def simulate(self) -> Result:
-        """Start a 2 x 2 software-only run. No USB or upload."""
-        return self._call(self.control.simulate)
+        """Retired. Old campaigns cannot trigger acquisitions."""
+        raise IntersectCapabilityError("Simulation is disabled. No hardware command was sent.")
 
     @intersect_message()
     def start_scan(self, request: Request) -> Result:

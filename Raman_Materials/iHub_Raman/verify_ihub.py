@@ -1,16 +1,15 @@
-"""Only simulate and query state over the actual local broker."""
+"""Query station status over the local broker without starting a task."""
 import argparse
 import json
 import queue
-import tempfile
-from pathlib import Path
 from intersect_sdk import (IntersectClient, IntersectClientCallback, IntersectClientConfig,
                            IntersectDirectMessageParams)
-from raman.controller import Controller
-from raman.ihub import HIERARCHY, broker, service
+from raman.ihub import HIERARCHY, broker
 
 
 def request(method):
+    if method != "get_status":
+        raise ValueError("This tool reads station status only.")
     replies = queue.Queue()
     def receive(source, operation, error, payload):
         if source == destination and operation == "Portable_Raman."+method:
@@ -34,23 +33,5 @@ def request(method):
 if __name__=="__main__":
     opts = argparse.ArgumentParser(description=__doc__)
     opts.add_argument("--status-only",action="store_true")
-    args = opts.parse_args()
-    if args.status_only:
-        print(json.dumps(request("get_status"),ensure_ascii=False))
-    else:
-        with tempfile.TemporaryDirectory() as tmp:
-            ctl = Controller(Path(tmp))
-            svc = service(ctl)
-            try:
-                svc.startup()
-                if not svc.is_connected():
-                    raise RuntimeError("Not connected")
-                demo = request("simulate")
-                print("Simulate",demo,flush=True)
-                ctl.thread.join(10)
-                final = request("get_status")
-                print("Status",final,flush=True)
-                assert final["session_id"] == demo["session_id"] and final["state"] == "SIMULATED"
-                assert final["point"]==4 and not final["task_id"]
-            finally:
-                svc.shutdown()
+    opts.parse_args()
+    print(json.dumps(request("get_status"),ensure_ascii=False))

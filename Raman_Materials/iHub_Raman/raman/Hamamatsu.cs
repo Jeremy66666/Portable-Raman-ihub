@@ -1,6 +1,7 @@
 // Windows PowerShell 5.1 compiles this against the installed managed wrrusb2a.dll.
 // A single thread owns USB. stdin closure cancels a running capture between SDK calls.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,7 +19,30 @@ public sealed class Hamamatsu
     long id;
     bool mustDisable;
     bool confirmedOff;
+    bool restoreLow;
     Task<string> next;
+    readonly List<string> steps = new List<string>();
+    readonly List<string> failures = new List<string>();
+    readonly Stopwatch elapsed = Stopwatch.StartNew();
+
+    void Record(string step)
+    {
+        // No file writes, callbacks or console I/O during an exposure.
+        steps.Add(elapsed.ElapsedMilliseconds + " ms " + step);
+    }
+
+    void Failed(Exception error)
+    {
+        string text = error.GetBaseException().Message;
+        failures.Add(text);
+        Record("ERROR " + text);
+    }
+
+    void Cleanup(Action action)
+    {
+        try { action(); }
+        catch (Exception e) { Failed(e); }
+    }
 
     static void Send(object message)
     {
@@ -42,10 +66,15 @@ public sealed class Hamamatsu
             } else if (mode == "OPEN" || mode == "PROBE") {
                 instrument = new Hamamatsu();
                 instrument.Session(mode);
+                if (instrument.failures.Count > 0)
+                    throw new InvalidOperationException(instrument.failures[0]);
             } else throw new ArgumentException("Unknown mode");
             Send(new { closed = true });
         } catch (Exception e) {
-            Send(new { error = e.GetBaseException().Message,
+            Send(new { error = instrument != null && instrument.failures.Count > 0
+                           ? String.Join(" | cleanup: ", instrument.failures.ToArray())
+                           : e.GetBaseException().Message,
+                       steps = instrument == null ? null : instrument.steps,
                        laser_off = instrument != null && instrument.confirmedOff });
         }
     }
@@ -71,20 +100,70 @@ public sealed class Hamamatsu
                 Send(Identify());
                 string command;
                 while ((command = next == null ? Console.ReadLine() : next.Result) != null) {
-                    if (command != "LOW" && command != "DARK")
-                        throw new InvalidOperationException("Unexpected capture request");
-                    // No pipelining. Any extra input or EOF during a capture means stop.
+                    next = null;
+                    steps.Clear();
+                    elapsed.Restart();
+                    if (command == "VERIFY_OFF") {
+                        if (Enabled()) throw new InvalidOperationException("Laser enabled at motion check");
+                        Send(new { laser_off = true, steps });
+                        continue;
+                    }
+                    // Only a locally reviewed stationary operation can select a higher preset.
+                    // The ordinary scan protocol still accepts just DARK and LOW.
+                    if (command != "LOW" && command != "DARK") {
+                        RunStationary(command);
+                        return;
+                    }
                     next = Task.Factory.StartNew<string>(Console.ReadLine);
-                    ushort[] frame = Capture(command == "DARK");
-                    Send(new { frame, laser_off = true });
+                    ushort[] frame = Capture(command == "DARK", 1);
+                    Send(new { frame, laser_off = true, steps });
                 }
+            } catch (Exception e) {
+                if (failures.Count == 0) Failed(e);
+                throw;
             } finally {
-                try { if (mustDisable) Disable(); }
-                finally { Check(usb.USB2_close(id), "close"); }
+                if (mustDisable) Cleanup(Disable);
+                Cleanup(() => Check(usb.USB2_close(id), "close"));
             }
+        } catch (Exception e) {
+            if (failures.Count == 0) Failed(e);
+            throw;
         } finally {
-            Check(usb.USB2_uninitialize(), "uninitialize");
+            Cleanup(() => Check(usb.USB2_uninitialize(), "uninitialize"));
         }
+    }
+
+    void RunStationary(string command)
+    {
+        int level;
+        switch (command) {
+            case "MANUAL_LOW":    case "CHECK_LOW":    case "SHOT_LOW":    level = 1; break;
+            case "MANUAL_MIDDLE": case "CHECK_MIDDLE": case "SHOT_MIDDLE": level = 2; break;
+            case "MANUAL_HIGH":   case "CHECK_HIGH":   case "SHOT_HIGH":   level = 3; break;
+            default:
+                throw new InvalidOperationException("Unexpected capture request");
+        }
+        next = Task.Factory.StartNew<string>(Console.ReadLine);
+        ushort[] frame = null;
+        try {
+            if (command.StartsWith("SHOT_", StringComparison.Ordinal))
+                frame = Capture(false, level);
+            else
+                CheckEnableOnce(level, command.StartsWith("MANUAL_", StringComparison.Ordinal));
+        } catch (Exception e) {
+            if (failures.Count == 0) Failed(e);
+        } finally {
+            // Never restore a preset until we have a fresh disabled readback.
+            if (mustDisable) Cleanup(Disable);
+            if (restoreLow && confirmedOff && !mustDisable) Cleanup(RestoreLow);
+            if (restoreLow)
+                Failed(new InvalidOperationException(
+                    "LOW reset not confirmed. A higher preset may remain set. Check the instrument."));
+        }
+        if (failures.Count > 0) throw new InvalidOperationException(failures[0]);
+        if (!confirmedOff || mustDisable || restoreLow)
+            throw new InvalidOperationException("Shutdown or LOW reset incomplete");
+        Send(new { frame, enable_readback = true, power_code = level, laser_off = true, steps });
     }
 
     object Identify()
@@ -106,29 +185,57 @@ public sealed class Hamamatsu
         };
     }
 
-    bool Enabled()
+    bool Enabled(bool trace = true)
     {
         confirmedOff = false;
         long state = -1;
         Check(usb.USB2_getLDPowerEnable(id, ref state), "getLDPowerEnable");
+        if (trace || state != 1) Record("getLDPowerEnable=" + state);
         if (state != 0 && state != 1)
             throw new InvalidOperationException("Unknown laser state " + state);
         confirmedOff = state == 0;
         return state == 1;
     }
 
-    void VerifyLow()
+    void VerifyPower(int level, bool trace = true)
     {
         long power = 0;
         Check(usb.USB2_getLDPower(id, ref power), "getLDPower");
-        if (power != 1) throw new InvalidOperationException("LOW power not confirmed");
+        if (trace || power != level) Record("getLDPower=" + power);
+        if (power != level) throw new InvalidOperationException(
+            "Power setting mismatch. Expected " + level + ", read " + power);
+    }
+
+    void RestoreLow()
+    {
+        mustDisable = true;
+        VerifyOff("before LOW reset");
+        mustDisable = true;
+        Check(usb.USB2_setLDPower(id, 1), "setLDPower(reset LOW)");
+        VerifyPower(1);
+        VerifyOff("after LOW reset");
+        Record("LOW restored while disabled");
+        restoreLow = false;
+    }
+
+    void RequestOff()
+    {
+        confirmedOff = false;
+        Check(usb.USB2_setLDPowerEnable(id, 0), "setLDPowerEnable(OFF)");
+        Record("OFF command accepted");
+    }
+
+    void VerifyOff(string phase)
+    {
+        if (Enabled()) throw new InvalidOperationException(
+            "Laser OFF not confirmed " + phase + " (enable=1)");
+        mustDisable = false;
     }
 
     void Disable()
     {
-        Check(usb.USB2_setLDPowerEnable(id, 0), "setLDPowerEnable(OFF)");
-        if (Enabled()) throw new InvalidOperationException("Laser OFF not confirmed");
-        mustDisable = false;
+        RequestOff();
+        VerifyOff("during shutdown");
     }
 
     void Configure()
@@ -160,45 +267,136 @@ public sealed class Hamamatsu
         if (next.IsCompleted) throw new OperationCanceledException("Capture cancelled");
     }
 
-    ushort[] Capture(bool dark)
+    void EnablePower(int level, bool reapply, bool manual = false)
     {
+        if (level < 1 || level > 3) throw new InvalidOperationException("Invalid power setting");
+        restoreLow = level != 1;
+        Check(usb.USB2_setLDPower(id, level), "setLDPower(preset)");
+        Record("Preset accepted " + level);
+        VerifyPower(level);
+        CancelCheck();
+        if (manual && elapsed.ElapsedMilliseconds >= 1000)
+            throw new TimeoutException("Manual preflight stalled. Enable refused.");
+        // Even an error from the enable call requires an OFF attempt.
+        mustDisable = true;
+        confirmedOff = false;
+        Check(usb.USB2_setLDPowerEnable(id, 1), "setLDPowerEnable(ON)");
+        Record("ON command accepted");
+        CancelCheck();
+        if (reapply) {
+            // Qt's setLaserEnabledAndConfirm sends the selected level after ON.
+            // Reapply only the same preset verified before enabling.
+            Check(usb.USB2_setLDPower(id, level), "setLDPower(after ON)");
+            Record("Preset reapplied after ON " + level);
+            CancelCheck();
+        }
+        VerifyPower(level);
+    }
+
+    // One outstanding request at a time. The UI cannot queue up future permission.
+    // EOF (including parent process exit), malformed input or loss of contact
+    // returns to the same USB owner's OFF cleanup without waiting on the UI.
+    void WaitForManualOff(int level)
+    {
+        var poll = Stopwatch.StartNew();
+        Record("Manual control active");
+        while (true) {
+            Send(new { manual_on = true, power_code = level });
+            if (!next.Wait(1000)) throw new TimeoutException("Local controller heartbeat lost");
+            string reply = next.Result;
+            if (reply == null) {
+                Record("Manual control ended");
+                return;
+            }
+            if (reply != "KEEP") throw new InvalidOperationException("Invalid manual control input");
+            next = Task.Factory.StartNew<string>(Console.ReadLine);
+            if (poll.ElapsedMilliseconds >= 400) {
+                if (next.IsCompleted) {
+                    if (next.Result == null) return;
+                    throw new InvalidOperationException("Unexpected input before power check");
+                }
+                VerifyPower(level, false);
+                if (next.IsCompleted) {
+                    if (next.Result == null) return;
+                    throw new InvalidOperationException("Unexpected input before enable check");
+                }
+                if (!Enabled(false)) throw new InvalidOperationException("Unexpected disable during manual control");
+                poll.Restart();
+            }
+        }
+    }
+
+    void CheckEnableOnce(int level, bool manual)
+    {
+        Record((manual ? "Manual laser " : "Stationary enable check ") + level);
+        CancelCheck();
+        if (Enabled()) throw new InvalidOperationException("Laser already enabled");
+        CancelCheck();
+        try {
+            EnablePower(level, true, manual);
+            CancelCheck();
+            if (!Enabled()) throw new InvalidOperationException("Enable readback was 0");
+            if (manual) WaitForManualOff(level);
+        } catch (Exception e) {
+            Failed(e);
+        } finally {
+            // Never wait for another UI message before shutdown.
+            if (mustDisable) {
+                Cleanup(RequestOff);
+                Cleanup(() => VerifyOff("after enable check"));
+                if (mustDisable) Cleanup(Disable);
+                mustDisable = true;
+                Cleanup(() => VerifyOff("at end of enable check"));
+            }
+        }
+        if (failures.Count > 0) throw new InvalidOperationException(failures[0]);
+        if (!manual) CancelCheck();
+    }
+
+    ushort[] Capture(bool dark, int level)
+    {
+        Record(dark ? "DARK" : "Light frame at preset " + level);
         CancelCheck();
         if (Enabled()) throw new InvalidOperationException("Laser already enabled");
         Configure();
         Check(usb.USB2_allocateBuffer(id, Capacity), "allocateBuffer");
         bool started = false;
+        ushort[] pixels = null;
         try {
             CancelCheck();
-            if (!dark) {
-                Check(usb.USB2_setLDPower(id, 1), "setLDPower(LOW)");
-                VerifyLow();
-                CancelCheck();
-                // An error from the enable call still requires an OFF attempt.
-                mustDisable = true;
-                confirmedOff = false;
-                Check(usb.USB2_setLDPowerEnable(id, 1), "setLDPowerEnable(ON)");
-                VerifyLow();
-            }
-            if (Enabled() == dark) throw new InvalidOperationException("Unexpected laser state");
+            if (!dark) EnablePower(level, false);
+            CancelCheck();
+            if (Enabled() == dark) throw new InvalidOperationException(dark ?
+                "Laser enabled before DARK" : "Laser ON not confirmed before captureStart (enable=0)");
             CancelCheck();
             started = true;
             Check(usb.USB2_captureStart(id, Capacity), "captureStart");
-            return ReadOne();
+            Record("captureStart succeeded");
+            pixels = ReadOne();
+            Record("Frame received");
+        } catch (Exception e) {
+            // Keep the first error even when closing the capture also fails.
+            Failed(e);
         } finally {
-            // Never acknowledge a point until OFF, acquisition stop and buffer release.
-            // Retry OFF after captureStop if the first attempt failed.
-            try {
-                try { if (mustDisable) Disable(); }
-                finally { if (started) Check(usb.USB2_captureStop(id), "captureStop"); }
-            } finally {
-                try { if (mustDisable) Disable(); }
-                finally { Check(usb.USB2_releaseBuffer(id), "releaseBuffer"); }
-            }
-            // If the final readback fails after a light shot, retry OFF at session exit.
-            mustDisable = !dark;
-            if (Enabled()) throw new InvalidOperationException("Laser OFF not confirmed");
-            mustDisable = false;
+            // Command OFF immediately, even on timeout, cancellation or enable failure.
+            // Check after stopping acquisition and again after releasing the buffer.
+            // A later OFF never makes an earlier failure into a valid measurement.
+            if (mustDisable) Cleanup(RequestOff);
+            if (started) Cleanup(() => {
+                Check(usb.USB2_captureStop(id), "captureStop");
+                Record("captureStop succeeded");
+            });
+            if (mustDisable) Cleanup(() => VerifyOff(started ? "after captureStop" : "before acquisition"));
+            if (mustDisable) Cleanup(Disable);
+            Cleanup(() => {
+                Check(usb.USB2_releaseBuffer(id), "releaseBuffer");
+                Record("Buffer released");
+            });
+            if (!dark) mustDisable = true;
+            Cleanup(() => VerifyOff("after releaseBuffer"));
         }
+        if (failures.Count > 0) throw new InvalidOperationException(failures[0]);
+        return pixels;
     }
 
     ushort[] ReadOne()
@@ -207,6 +405,7 @@ public sealed class Hamamatsu
         while (timer.ElapsedMilliseconds < 8000) {
             CancelCheck();
             Thread.Sleep(25);
+            CancelCheck();
             if (timer.ElapsedMilliseconds < CycleUs / 1000 + 150) continue;
             long frames = 0, last = -1;
             long result = usb.USB2_getCaptureStatus(id, ref frames, ref last);
