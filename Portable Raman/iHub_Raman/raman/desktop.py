@@ -10,6 +10,10 @@ STATION = r"Local\PCL_Raman_" + SPECTROMETER
 LAUNCHER = STATION + "_Launcher"
 ONLINE = STATION + "_Online"
 RESTORE = STATION + "_Restore"
+STOPPING = STATION + "_ShutdownLock"
+STOP_REQUEST = STATION + "_ShutdownRequest"
+STOP_BLOCKED = STATION + "_ShutdownBlocked"
+STOP_COMPLETE = STATION + "_ShutdownComplete"
 
 
 @contextmanager
@@ -23,8 +27,8 @@ def unique(name):
         win.CloseHandle(handle)
 
 
-def running():
-    handle = win.OpenMutexW(win.SYNCHRONIZE, False, STATION)
+def running(name=None):
+    handle = win.OpenMutexW(win.SYNCHRONIZE, False, name or STATION)
     if not handle:
         return False
     win.CloseHandle(handle)

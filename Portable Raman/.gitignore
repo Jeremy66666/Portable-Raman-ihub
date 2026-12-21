@@ -30,3 +30,9 @@
 **/point_*.json
 **/focus_*.json
 **/New Campaign*.icmp
+*.lnk
+/Portable_Raman_Figure/
+/Portable_Raman_Paper/
+/Raman_Figure/
+/Raman_Paper/
+/.venv/

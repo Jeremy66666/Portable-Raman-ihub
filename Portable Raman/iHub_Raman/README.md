@@ -2,7 +2,7 @@
 
 See the [installation guide](../../README.md) before using this guide. The example URLs use a placeholder project ID.
 
-Double-click `D:\PCL\Start Portable Raman.cmd` on the instrument computer. The **Laser + RamanAutofocus Controller** window runs the Hamamatsu C15471 and three Thorlabs KDC101 controllers over USB. Use its toolbar for local scans or select **Open iHub** to open the private [portable_Raman project](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001). Select **Project Files** to find the Raman campaigns. No Qt, Qt Creator or Visual Studio installation is needed.
+Double-click `D:\Portable Raman\Start Portable Raman.cmd` on the instrument computer. The **Laser + RamanAutofocus Controller** window runs the Hamamatsu C15471 and three Thorlabs KDC101 controllers over USB. Use its toolbar for local scans or select **Open iHub** to open the private [portable_Raman project](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001). Select **Project Files** to find the Raman campaigns. No Qt, Qt Creator or Visual Studio installation is needed.
 
 The Windows controller owns the USB devices. The [portable_Raman project](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001) uses **Portable Raman Broker** (ID 2). **iHub broker · Connected** indicates the Windows service has connected to its dedicated RabbitMQ endpoint at `127.0.0.1:5673`. The project has its own campaign orchestrator. Bind the example campaigns to your local service and use the copies in the dedicated project. Only local confirmation can arm a live scan.
 
@@ -17,11 +17,19 @@ A live scan moves the stages and switches on an invisible 785 nm laser. The [Ham
 3. Use **01 Raman Status** to check the live station. The desktop has no simulation controls. The legacy **02 Raman Simulation** campaign is disabled at the service. `verify_ihub.py` requests status only.
 4. Select **Globus Login** and complete browser authorization. The station checks access to the source directory and the ARC destination or its parent. Only a transfer can confirm write access. Login lasts for this process and may expire.
 
+### Stop the station
+
+Save any open campaign. The orchestrator loses in-memory work when it exits. Finish active tasks and verify physical shutdown at the instrument. Double-click [Stop Portable Raman.cmd](../Stop%20Portable%20Raman.cmd) in `D:\Portable Raman`. An active task, pending scan approval, open dialog or unresolved laser session blocks shutdown. Resolve the issue in the controller before trying again.
+
+The script asks the idle desktop to exit, waits for its acknowledgement and checks ownership of the three dedicated containers. It stops the project UI, campaign orchestrator and broker in that order. It leaves the broker data volume, shared iHub services, EBL, Docker Desktop, existing browser tabs and Globus in place. If the station is already closed, the script checks the remaining services. Software shutdown does not disconnect power or confirm optical output.
+
+From Command Prompt in `D:\Portable Raman`, run `"Stop Portable Raman.cmd" check` to inspect software status without stopping anything. Run `"Start Portable Raman.cmd" maintenance` to start the services and desktop without automatically opening USB devices, starting Globus or launching a browser.
+
 ### Startup options
 
 - **Portable Raman** runs independently of the PCL launcher. It does not invoke the EBL or JEOL startup scripts, recreate running containers or reset Docker Desktop. Docker may restart other containers according to their own restart policies.
-- If Docker is unavailable, open `D:\PCL\Raman_Materials\iHub_Raman\02_Start_Raman_iHub.cmd` for the controller alone. Keep its console open. The controller retries the broker connection. Run `D:\PCL\Raman_Materials\Portable_Raman_Docker\Start_Services.cmd` to check just the three Portable Raman containers.
-- Run `"D:\PCL\Start Portable Raman.cmd" test` from Command Prompt to launch without a browser or a pause on error. This mode still opens the controller and checks USB when the controller is closed. For maintenance, `station.py --wait-for-usb` starts the UI and broker service without opening devices.
+- If Docker is unavailable, open `D:\Portable Raman\iHub_Raman\02_Start_Raman_iHub.cmd` for the controller alone. Keep its console open. The controller retries the broker connection. Run `D:\Portable Raman\Portable_Raman_Docker\Start_Services.cmd` to check just the three Portable Raman containers.
+- Run `"D:\Portable Raman\Start Portable Raman.cmd" test` from Command Prompt to launch without a browser or a pause on error. This mode still opens the controller and checks USB when the controller is closed. For maintenance, `station.py --wait-for-usb` starts the UI and broker service without opening devices.
 - The **Stop** button beside the axis status requests cancellation. A thin outline marks the active limit and the log uses an **[ERROR]** prefix. Only the Raman spectrum trace is blue. The autofocus curve and dark reference are shown in grayscale. Windows controls the appearance of system dialogs.
 
 ### Manual laser control
@@ -190,17 +198,17 @@ Windows manages the installed USB drivers on **C:**. The controller uses its own
 
 | Location | Purpose |
 | --- | --- |
-| `D:\PCL\Raman_Materials\Portable_Raman_Environment\` | Dedicated interpreter in Runtime, virtual environment in Scripts and pinned requirements.lock.txt |
-| `D:\PCL\Raman_Materials\Portable_Raman_Config\` | Private devices.local.json, ihub.local.json and globus.local.json |
-| `D:\PCL\Raman_Materials\Portable_Raman_Docker\` | RabbitMQ and orchestrator Compose project, restricted .env and startup script |
-| `D:\PCL\Raman_Materials\Portable_Raman_UI\` | Project-specific web image, build checks, Compose file and Nginx route |
-| `D:\PCL\Raman_Materials\iHub_Raman\` | Controller, launch scripts and supporting libraries |
-| `D:\PCL\Raman_Materials\Portable_Raman_Local_Win64.zip` | Original archive |
-| `D:\PCL\Raman_Materials\sessions\raman_<date>_<time>_<id>\` | One live scan |
-| `D:\PCL\Raman_Materials\sessions\simulation\` | Historical software-only runs |
-| `D:\PCL\Raman_Materials\sessions\dark_frames\` | Standalone dark captures |
+| `D:\Portable Raman\Portable_Raman_Environment\` | Dedicated interpreter in Runtime, virtual environment in Scripts and pinned requirements.lock.txt |
+| `D:\Portable Raman\Portable_Raman_Config\` | Private devices.local.json, ihub.local.json and globus.local.json |
+| `D:\Portable Raman\Portable_Raman_Docker\` | RabbitMQ and orchestrator Compose project, restricted .env and startup script |
+| `D:\Portable Raman\Portable_Raman_UI\` | Project-specific web image, build checks, Compose file and Nginx route |
+| `D:\Portable Raman\iHub_Raman\` | Controller, launch scripts and supporting libraries |
+| `D:\Portable Raman\iHub_Raman\vendor\` | Locally installed instrument libraries and driver packages |
+| `D:\Portable Raman\sessions\raman_<date>_<time>_<id>\` | One live scan |
+| `D:\Portable Raman\sessions\simulation\` | Historical software-only runs |
+| `D:\Portable Raman\sessions\dark_frames\` | Standalone dark captures |
 | `D:\PCL\PCL_Data\` | Staged ZIP files at the root of the Globus source folder |
-| `D:\PCL\Raman_Materials\iHub_Raman\portable_Raman_campaigns\` | Four workflow templates bound to Portable Raman Broker |
+| `D:\Portable Raman\iHub_Raman\portable_Raman_campaigns\` | Four workflow templates bound to Portable Raman Broker |
 
 ### USB diagnostics
 

@@ -1,6 +1,6 @@
 # Portable Raman Docker services
 
-Use the installed folder `D:\PCL\Raman_Materials\Portable_Raman_Docker`. Start Docker Desktop and the existing local iHub platform first. Run **Start_Services.cmd** to start or check only the Portable Raman broker, orchestrator and project UI. The command uses the cached images, waits for all three health checks and keeps running containers in place. The dedicated services restart with Docker unless explicitly stopped.
+Use the installed folder `D:\Portable Raman\Portable_Raman_Docker`. Start Docker Desktop and the existing local iHub platform first. Run **Start_Services.cmd** to start or check only the Portable Raman broker, orchestrator and project UI. The command uses the cached images, waits for all three health checks and keeps running containers in place. The dedicated services restart with Docker unless explicitly stopped.
 
 | Component | Endpoint | Purpose |
 | --- | --- | --- |
@@ -19,6 +19,10 @@ The Windows instrument controller owns the USB devices. **Start_Services.cmd** d
 2. In a private deployment copy, create `.env` from [.env.example](.env.example). Keep `BROKER_USERNAME=portable_raman`. Use separate, randomly generated single-line values for the broker password and orchestrator API key. Use unquoted alphanumeric values for compatibility with both Compose and the Windows configuration reader. Restrict the file to the station operator and SYSTEM.
 3. Register a dedicated AMQP 0-9-1 broker on the root virtual host in iHub using the Docker endpoints above. Set the orchestrator URL and API key in the private registration. Associate the broker with the correct private project and record its iHub ID. Use the same password for the service account. Enable automatic connection on the station's registration.
 4. After validating the UI image and project route, run `Start_Services.cmd`. The controller connects over loopback. The orchestration container reaches RabbitMQ through Docker DNS.
+
+## Stop the dedicated services
+
+For routine shutdown, save open work and use [Stop Portable Raman.cmd](../Stop%20Portable%20Raman.cmd) in the parent directory. See the [operator guide](../iHub_Raman/README.md#stop-the-station) for shutdown checks. The script verifies the Compose project, service name, working directory and container ID before stopping each service. After moving an existing installation, check the Compose working-directory labels. Containers with old labels must be recreated from the new directory with the original project names, credentials and broker volume. Leave shared iHub infrastructure running.
 
 ## Storage and maintenance
 

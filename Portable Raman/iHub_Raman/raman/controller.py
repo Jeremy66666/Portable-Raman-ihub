@@ -26,6 +26,7 @@ class Controller:
         self.events = deque(maxlen=1200)
         self.display_kind = ""
         self.active = False
+        self.closing = False
         self.approval = None
         self.usb = {}
         self.motion_rows = {}
@@ -68,10 +69,26 @@ class Controller:
 
     def _idle(self, *, checking=False):
         self._expire()
+        if self.closing:
+            raise RuntimeError("Station shutdown in progress.")
         if self.active or self.approval:
             raise RuntimeError("A job or approval is active. Wait or use Stop first.")
         if self.laser_fault and not checking:
             raise RuntimeError("Verify physical shutdown on site and use Check USB after fault clearance.")
+
+    def reserve_shutdown(self):
+        """Accept a local shutdown request only between completed jobs."""
+        with self.lock:
+            self._idle()
+            if self.manual_marker.exists() or self.state["state"] not in (
+                    "IDLE", "LASER_DISABLED", "DARK_SAVED", "REFERENCE_SAVED",
+                    "SUCCEEDED", "UPLOAD_PENDING", "FAILED"):
+                raise RuntimeError("Check the station state and physical shutdown locally.")
+            if self.usb and (not self.usb.get("usb_ok") or
+                             self.usb.get("sensor", {}).get("laser_enabled") is not False or
+                             any(row.get("moving", True) for row in self.usb["axes"].values())):
+                raise RuntimeError("Check the last laser and motion readings locally.")
+            self.closing = True
 
     def _queue(self, state, message, job, **fields):
         self._idle(checking=state=="CHECKING")

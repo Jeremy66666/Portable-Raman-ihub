@@ -1,10 +1,10 @@
 @echo off
 setlocal DisableDelayedExpansion
 title Portable Raman Launcher
-set "APP=D:\PCL\Raman_Materials\iHub_Raman"
-set "PY=D:\PCL\Raman_Materials\Portable_Raman_Environment\Scripts\python.exe"
+set "APP=%~dp0iHub_Raman"
+set "PY=%~dp0Portable_Raman_Environment\Scripts\python.exe"
 if not exist "%PY%" (
-    echo Portable Raman Python is missing from D:\PCL\Raman_Materials.
+    echo Check the Portable Raman Python installation next to the launcher.
     goto failed
 )
 if not exist "%APP%\start_portable.py" (
@@ -12,12 +12,17 @@ if not exist "%APP%\start_portable.py" (
     goto failed
 )
 cd /d "%APP%" || goto failed
-if /i "%~1"=="test" (
+if /i "%~1"=="maintenance" (
+    "%PY%" -E -s -B -X utf8 start_portable.py --maintenance
+) else if /i "%~1"=="test" (
     "%PY%" -E -s -B -X utf8 start_portable.py --no-browser
-) else (
+) else if "%~1"=="" (
     "%PY%" -E -s -B -X utf8 start_portable.py
+) else (
+    echo Usage: "Start Portable Raman.cmd" [maintenance^|test]
+    exit /b 2
 )
 if not errorlevel 1 exit /b 0
 :failed
-if /i not "%~1"=="test" pause
+if "%~1"=="" pause
 exit /b 1

@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-ARCHIVE = Path(r"D:\PCL\Raman_Materials\Portable_Raman_Local_Win64.zip")
+ARCHIVE = ROOT.parent / "Portable_Raman_Local_Win64.zip"
 PREFIX = "Portable_Raman_Local_Win64/"
 
 def prepare(archive, installer=None):

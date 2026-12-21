@@ -18,7 +18,8 @@ from raman.plot import Chart, peaks
 from raman.spectrometer import Power
 from raman.workflow import AXIS, Plan
 from raman.zero_focus import ZeroPlan
-from raman.desktop import PROJECT, STATION, ONLINE, RESTORE, Signal, unique
+from raman.desktop import (PROJECT, STATION, ONLINE, RESTORE, STOPPING, STOP_REQUEST,
+                           STOP_BLOCKED, STOP_COMPLETE, Signal, running, unique)
 
 TITLE = "Laser + RamanAutofocus Controller"
 FOCUS_MODES = {"Broadband": "broadband", "Silicon (520.7 cm⁻¹)": "silicon"}
@@ -300,6 +301,7 @@ class Station:
     def __init__(self,root,ctl):
         self.root,self.ctl=root,ctl
         self.shutdown=threading.Event()
+        self.external_shutdown=False
         self.network="Connecting"
         self.last_network=None
         self.last_usb=None
@@ -875,12 +877,25 @@ class Station:
             self.ctl.laser_off()
         self.root.after(120,self.tick)
 
-    def watch_launcher(self,restore):
+    def watch_launcher(self,restore,request,blocked):
+        if request.wait() and running(STOPPING):
+            try:
+                if self.root.grab_current() is not None:
+                    raise RuntimeError("Close the open dialog before shutting down.")
+                self.ctl.reserve_shutdown()
+            except (RuntimeError, OSError, tk.TclError, KeyError) as exc:
+                blocked.set()
+                self.raman.append(f"Shutdown blocked. {exc}")
+            else:
+                self.external_shutdown=True
+                self.shutdown.set()
+                self.root.destroy()
+                return
         if restore.wait():
             if self.root.state()=="iconic":
                 self.root.deiconify()
             (self.root.grab_current() or self.root).lift()
-        self.root.after(350,self.watch_launcher,restore)
+        self.root.after(350,self.watch_launcher,restore,request,blocked)
 
     def connect(self,online):
         def notify(msg):
@@ -900,6 +915,7 @@ class Station:
             self.ctl.stop()
             busy=self.ctl.active
             if not busy:
+                self.ctl.closing=True
                 self.shutdown.set()
         if busy:
             if self.ctl.snapshot()["state"] in MANUAL_LASER:
@@ -912,16 +928,21 @@ class Station:
 
 def main():
     with unique(STATION) as first, Signal(RESTORE) as restore:
+        if running(STOPPING):
+            return
         if not first:
             restore.set()
             return
-        with Signal(ONLINE,manual=True) as online:
+        with Signal(ONLINE,manual=True) as online, Signal(STOP_REQUEST) as request, Signal(STOP_BLOCKED) as blocked:
             root=tk.Tk()
             app=Station(root,Controller())
-            app.watch_launcher(restore)
+            root.after(100,app.watch_launcher,restore,request,blocked)
             app.connect(online)
             root.mainloop()
             app.listener.join(timeout=10)
+            if app.external_shutdown and not app.listener.is_alive():
+                with Signal(STOP_COMPLETE) as complete:
+                    complete.set()
 
 
 if __name__=="__main__":

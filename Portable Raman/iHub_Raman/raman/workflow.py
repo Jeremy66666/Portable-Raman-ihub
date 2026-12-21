@@ -19,7 +19,7 @@ from .devices import SPECTROMETER
 ROOT = Path(__file__).resolve().parents[1]
 DLL = ROOT / "vendor/raman/wrrusb2a.dll"
 MOTOR = ROOT / "vendor/motor"
-DATA = Path(r"D:\PCL\Raman_Materials\sessions")
+DATA = ROOT.parent / "sessions"
 AXIS = json.loads((ROOT / "raman/axis.json").read_text(encoding="utf-8"))
 ID = ("C15471", SPECTROMETER)
 AXES = "XYZ"

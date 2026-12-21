@@ -22,7 +22,7 @@ from pathlib import Path
 
 DESTINATION = "/pcl_photonics/raman_workflows/"
 ARC = "8e804f3a-5bac-4b6d-9836-bcd5b9c133ec"
-CONFIG = Path(r"D:\PCL\Raman_Materials\Portable_Raman_Config\globus.local.json")
+CONFIG = Path(__file__).resolve().parents[2] / "Portable_Raman_Config" / "globus.local.json"
 STAGING = Path(r"D:\PCL\PCL_Data")
 RECEIPT = "globus_receipt.json"
 _BUSY = threading.Lock()

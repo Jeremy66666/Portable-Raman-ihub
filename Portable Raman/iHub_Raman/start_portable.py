@@ -47,7 +47,7 @@ def ensure_globus():
     return False
 
 
-def start_controller():
+def start_controller(*, wait_for_usb=False):
     with Signal(ONLINE, manual=True) as online:
         child = None
         if running():
@@ -55,9 +55,11 @@ def start_controller():
             with Signal(RESTORE) as restore:
                 restore.set()
         else:
-            report("Opening the Raman controller and checking USB status...")
+            report("Opening the controller without USB access..." if wait_for_usb else
+                   "Opening the Raman controller and checking USB status...")
+            flags = ["--wait-for-usb"] if wait_for_usb else []
             with LOG.open("ab") as log:
-                child = background([APP, "-E", "-s", "-B", "-X", "utf8", ROOT / "station.py"],
+                child = background([APP, "-E", "-s", "-B", "-X", "utf8", ROOT / "station.py", *flags],
                                    stderr=log)
         deadline = time.monotonic() + 50
         while not online.wait(300):
@@ -69,12 +71,15 @@ def start_controller():
         report("Raman controller connected to its own broker.")
 
 
-def launch(browser=True):
+def launch(browser=True, *, maintenance=False):
     with unique(LAUNCHER) as first:
         if not first:
-            report("Portable Raman startup is already in progress.")
+            report("A Portable Raman start or stop is already in progress.")
             return
         ensure_services(report)
+        if maintenance:
+            start_controller(wait_for_usb=True)
+            return
         try:
             ready = ensure_globus()
         except (OSError, psutil.Error):
@@ -90,9 +95,10 @@ def launch(browser=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-browser", action="store_true", help="Start without opening a browser tab.")
+    parser.add_argument("--maintenance", action="store_true", help="Check the live broker and UI without automatic USB, Globus or browser startup.")
     args = parser.parse_args()
     try:
-        launch(browser=not args.no_browser)
+        launch(browser=not args.no_browser, maintenance=args.maintenance)
     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         report(f"Startup failed. {exc}")
         report("For local use, open 02_Start_Raman_iHub.cmd in the controller folder.")

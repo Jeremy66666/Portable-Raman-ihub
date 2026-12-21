@@ -1,6 +1,6 @@
 @echo off
 setlocal
-set "pythonExe=D:\PCL\Raman_Materials\Portable_Raman_Environment\Scripts\python.exe"
+set "pythonExe=%~dp0..\Portable_Raman_Environment\Scripts\python.exe"
 if not exist "%pythonExe%" (
     echo Missing Portable Raman Python. See README.md.
     pause

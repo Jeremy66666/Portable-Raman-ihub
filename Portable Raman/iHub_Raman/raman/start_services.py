@@ -10,7 +10,7 @@ import time
 DOCKER = Path(r"D:\Program Files\Docker\resources\bin\docker.exe")
 DESKTOP = Path(r"D:\Program Files\Docker\Docker Desktop.exe")
 PLATFORM = Path(r"D:\PCL\PCL_iHub_Local\platform")
-ROOT = Path(r"D:\PCL\Raman_Materials")
+ROOT = Path(__file__).resolve().parents[2]
 STACK = ROOT / "Portable_Raman_Docker"
 PROJECT_PATH = "/hub/project/00000000-0000-4000-8000-000000000001"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -51,7 +51,7 @@ def _run(args, env, *, timeout=20, optional=False):
     return process.stdout.strip()
 
 
-def _local_docker(report):
+def local_context():
     env = os.environ.copy()
     if env.get("DOCKER_HOST"):
         raise RuntimeError("Clear DOCKER_HOST and select the local Docker Desktop Linux context.")
@@ -65,6 +65,11 @@ def _local_docker(report):
     if not name or not endpoint.lower().startswith("npipe:////./pipe/"):
         raise RuntimeError("Select a local Windows named-pipe Docker Desktop context.")
     env["DOCKER_CONTEXT"] = name
+    return env
+
+
+def _local_docker(report):
+    env = local_context()
     deadline = time.monotonic() + 180
     started = False
     while True:

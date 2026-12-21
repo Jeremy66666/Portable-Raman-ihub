@@ -2,7 +2,7 @@
 setlocal DisableDelayedExpansion
 chcp 65001 >nul
 cd /d "%~dp0" || exit /b 1
-set "PY=D:\PCL\Raman_Materials\Portable_Raman_Environment\Scripts\python.exe"
+set "PY=%~dp0..\Portable_Raman_Environment\Scripts\python.exe"
 if not exist "%PY%" (
     echo Missing Portable Raman Python. See README.md.
     pause

@@ -8,7 +8,7 @@ from intersect_sdk import (
 )
 from pydantic import BaseModel, ConfigDict, Field
 
-ROOT = Path(r"D:\PCL\Raman_Materials")
+ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "Portable_Raman_Config/ihub.local.json"
 BROKER_ENV = ROOT / "Portable_Raman_Docker/.env"
 HIERARCHY = HierarchyConfig(organization="vtech", facility="pcl", system="raman",
