@@ -1,8 +1,63 @@
-"""Local single-axis commands. Preview and execution use the same encoder target."""
+"""Local reviewed motion commands."""
 from dataclasses import dataclass
 import math
 
-from .motion import SERIALS, COUNTS_PER_MM, _axis_limits, _target_counts, software_limit_blocks
+from .motion import (SERIALS, COUNTS_PER_MM, POLL_MS, POSITION_TOLERANCE, Z_HOME_PROFILE, READ_ONLY, UNREFERENCED,
+                     UNSET_STAGE_LIMITS, Z_REFERENCE_BOUNDS,
+                     Z_REVIEW_ONLY, _axis_limits, _target_counts, software_limit_blocks)
+
+
+@dataclass(frozen=True)
+class HomeXYZ:
+    expected: tuple
+    axis = "XYZ"
+    action = "home"
+
+    def validate(self, rows):
+        self.check_sequence(rows, {})
+
+    def check_sequence(self, rows, settled, *, seeking=None):
+        """Keep pending axes at their approved counts and finished axes at zero."""
+        if set(rows) != set(SERIALS):
+            raise ValueError("Check all three controllers.")
+        for a, expected in zip(SERIALS, self.expected, strict=True):
+            row = rows[a]
+            cfg = row["controller_configuration"]
+            bounds = row["stage_min_counts"], row["stage_max_counts"]
+            if (row["serial"] != SERIALS[a] or row["model"] != "KDC101"
+                    or row["travel_mode"] != 1 or not row["enabled"] or row["faults"]
+                    or not 0 <= row["age_ms"] < 2 * POLL_MS or row["status_bits"] & 0xC0
+                    or software_limit_blocks(row) or "error" in cfg
+                    or any(cfg.get(k) != v for k,v in Z_HOME_PROFILE.items())
+                    or not bounds[0] <= 0 <= bounds[1]
+                    or tuple(sorted(cfg.items())) != expected[2]
+                    or (bounds != expected[3:] and not (a == seeking and
+                        expected[3:] == UNSET_STAGE_LIMITS and bounds == Z_REFERENCE_BOUNDS))):
+                raise ValueError(f"Home XYZ blocked. Check {a} feedback, Home settings and limits.")
+            # The single-axis Home worker alone may observe its transient
+            # reference contact and partial SDK bounds, up to its final reread.
+            if a == seeking:
+                continue
+            if row["status_bits"] & 3:
+                raise ValueError(f"Home XYZ blocked. A hardware limit switch is active on {a}.")
+            allowed = (READ_ONLY, Z_REVIEW_ONLY) if a in settled else (READ_ONLY, UNREFERENCED, Z_REVIEW_ONLY)
+            if (row["moving"] or any(i not in allowed for i in row["issues"])
+                    or abs(row["counts"] - settled.get(a, expected[0])) > 5
+                    or row["homed"] != (a in settled or expected[1])
+                    or (a in settled and (abs(row["counts"]) > POSITION_TOLERANCE
+                                          or not bounds[0] <= row["counts"] <= bounds[1]))):
+                raise ValueError(f"Home XYZ blocked. Check {a} position and reference.")
+
+    def confirmation(self):
+        return ("Home X → Y → Z, one axis at a time?\n"
+                "All three axes will physically seek Home, including axes already at zero.\n"
+                "Each axis must finish and settle before the next can start. "
+                "Home can cross the Min and Max settings and cover the full travel.\n\n"
+                "I verified on site that any switch faults or unexpected motion after Stop were investigated and resolved.\n"
+                "I verified laser shutdown, the home directions and this order on site. "
+                "The sample, probe and cables are clear through each full path, "
+                "including lateral motion at the current Z. The hardware stop is accessible.\n\n"
+                "If a different order is needed, cancel and use the individual Home buttons.")
 
 
 @dataclass(frozen=True)
@@ -67,6 +122,11 @@ class ManualCommand:
 
 
 def prepare(axis, action, rows, step="", target="", low="", high=""):
+    if axis == "XYZ" and action == "home" and set(rows) == set(SERIALS):
+        command = HomeXYZ(tuple((r["counts"], r["homed"], tuple(sorted(r["controller_configuration"].items())),
+                                 r["stage_min_counts"], r["stage_max_counts"]) for r in (rows[a] for a in SERIALS)))
+        command.validate(rows)
+        return command
     if axis not in SERIALS or axis not in rows:
         raise ValueError("Run Check USB before selecting an axis.")
     current = rows[axis]["counts"]

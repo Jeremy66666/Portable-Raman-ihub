@@ -20,6 +20,8 @@ public sealed class Hamamatsu
     bool mustDisable;
     bool confirmedOff;
     bool restoreLow;
+    bool liveCapturing;
+    int liveFrames;
     Task<string> next;
     readonly List<string> steps = new List<string>();
     readonly List<string> failures = new List<string>();
@@ -64,8 +66,16 @@ public sealed class Hamamatsu
             if (mode == "CHECK") {
                 Send(new { sdk = typeof(WRRUSB2).Assembly.FullName });
             } else if (mode == "OPEN" || mode == "PROBE") {
-                instrument = new Hamamatsu();
-                instrument.Session(mode);
+                // The SDK owner holds this across initialize, close and
+                // uninitialize, even if its Python caller has timed out.
+                bool owner;
+                using (var lease = new Mutex(true, @"Local\PCL_C15471_" + Environment.GetEnvironmentVariable("RAMAN_SENSOR_SERIAL") + "_SDK", out owner)) {
+                    if (!owner) throw new InvalidOperationException("Raman SDK still in use. Check shutdown.");
+                    try {
+                        instrument = new Hamamatsu();
+                        instrument.Session(mode);
+                    } finally { lease.ReleaseMutex(); }
+                }
                 if (instrument.failures.Count > 0)
                     throw new InvalidOperationException(instrument.failures[0]);
             } else throw new ArgumentException("Unknown mode");
@@ -103,6 +113,10 @@ public sealed class Hamamatsu
                     next = null;
                     steps.Clear();
                     elapsed.Restart();
+                    if (command == "PREVIEW_DARK") {
+                        PreviewDark();
+                        return;
+                    }
                     if (command == "VERIFY_OFF") {
                         if (Enabled()) throw new InvalidOperationException("Laser enabled at motion check");
                         Send(new { laser_off = true, steps });
@@ -293,35 +307,114 @@ public sealed class Hamamatsu
         VerifyPower(level);
     }
 
-    // One outstanding request at a time. The UI cannot queue up future permission.
-    // EOF (including parent process exit), malformed input or loss of contact
-    // returns to the same USB owner's OFF cleanup without waiting on the UI.
-    void WaitForManualOff(int level)
+    // A dedicated detector-only check. This path never calls EnablePower or a
+    // laser setter. Level zero is a protocol tag, not a hardware power code.
+    void PreviewDark()
+    {
+        next = Task.Factory.StartNew<string>(Console.ReadLine);
+        VerifyOff("before dark preview");
+        Configure();
+        Check(usb.USB2_allocateBuffer(id, Capacity), "allocateBuffer");
+        try {
+            VerifyOff("at dark preview start");
+            StreamFrames(0);
+        } finally {
+            ReleaseLiveBuffer();
+            VerifyOff("after dark preview");
+        }
+        if (failures.Count != 0) throw new InvalidOperationException(failures[0]);
+        Send(new { dark_preview_done = true, laser_off = true, steps });
+    }
+
+    void StopLiveCapture()
+    {
+        if (!liveCapturing) return;
+        Check(usb.USB2_captureStop(id), "captureStop");
+        liveCapturing = false;
+        Record("Pending detector read stopped");
+    }
+
+    void ReleaseLiveBuffer()
+    {
+        Cleanup(StopLiveCapture);
+        Cleanup(() => Check(usb.USB2_releaseBuffer(id), "releaseBuffer"));
+        Record("Detector frames completed " + liveFrames);
+    }
+
+    bool EndOfSession()
+    {
+        if (!next.IsCompleted) return false;
+        if (next.Result == null) return true;
+        throw new InvalidOperationException("Unexpected input during detector operation");
+    }
+
+    // Send at most one frame with each heartbeat. A full output pipe must not
+    // strand the USB owner. The same one-second deadline covers write and reply.
+    string ExchangeFrame(int level, ushort[] pixels)
+    {
+        var clock = Stopwatch.StartNew();
+        var packet = new { manual_on = level != 0, dark_preview = level == 0,
+                           power_code = level, capturing = liveCapturing, frame = pixels };
+        var sending = Task.Factory.StartNew(() => Send(packet));
+        while (!sending.Wait(20)) {
+            if (next.IsCompleted && next.Result == null) return null;
+            if (clock.ElapsedMilliseconds >= 1000)
+                throw new TimeoutException("Local detector output stalled");
+        }
+        int remaining = 1000 - (int)clock.ElapsedMilliseconds;
+        if (remaining <= 0 || !next.Wait(remaining))
+            throw new TimeoutException("Local controller heartbeat lost");
+        string reply = next.Result;
+        if (reply != null) next = Task.Factory.StartNew<string>(Console.ReadLine);
+        return reply;
+    }
+
+    // Poll between acknowledgements, never in an eight-second blocking wait.
+    // KEEP only refreshes supervision. FRAME authorizes exactly one fresh read.
+    void StreamFrames(int level)
     {
         var poll = Stopwatch.StartNew();
-        Record("Manual control active");
+        var timer = new Stopwatch();
+        ushort[] frame = null;
+        Record(level == 0 ? "Dark preview active" : "Manual control active");
         while (true) {
-            Send(new { manual_on = true, power_code = level });
-            if (!next.Wait(1000)) throw new TimeoutException("Local controller heartbeat lost");
-            string reply = next.Result;
+            if (EndOfSession()) return;
+            string reply = ExchangeFrame(level, frame);
+            frame = null;
             if (reply == null) {
-                Record("Manual control ended");
+                Record("Local control ended");
                 return;
             }
-            if (reply != "KEEP") throw new InvalidOperationException("Invalid manual control input");
-            next = Task.Factory.StartNew<string>(Console.ReadLine);
-            if (poll.ElapsedMilliseconds >= 400) {
-                if (next.IsCompleted) {
-                    if (next.Result == null) return;
-                    throw new InvalidOperationException("Unexpected input before power check");
-                }
-                VerifyPower(level, false);
-                if (next.IsCompleted) {
-                    if (next.Result == null) return;
-                    throw new InvalidOperationException("Unexpected input before enable check");
-                }
-                if (!Enabled(false)) throw new InvalidOperationException("Unexpected disable during manual control");
+            bool start = reply == "FRAME";
+            if ((!start && reply != "KEEP") || (start && liveCapturing))
+                throw new InvalidOperationException("Invalid detector request");
+            if (start || poll.ElapsedMilliseconds >= 400) {
+                if (EndOfSession()) return;
+                if (level != 0) VerifyPower(level, false);
+                if (EndOfSession()) return;
+                if (Enabled(false) != (level != 0))
+                    throw new InvalidOperationException("Unexpected laser state during preview");
                 poll.Restart();
+            }
+            if (EndOfSession()) return;
+            if (start) {
+                liveCapturing = true;
+                timer.Restart();
+                Check(usb.USB2_captureStart(id, Capacity), "captureStart");
+            } else if (liveCapturing && timer.ElapsedMilliseconds >= CycleUs / 1000 + 150) {
+                if (timer.ElapsedMilliseconds >= 8000)
+                    throw new TimeoutException("No valid detector frame within 8 seconds");
+                frame = PollFrame(timer);
+                if (EndOfSession()) return;
+                if (frame == null) continue;
+                Check(usb.USB2_captureStop(id), "captureStop");
+                liveCapturing = false;
+                if (EndOfSession()) return;
+                if (level != 0) VerifyPower(level, false);
+                if (EndOfSession()) return;
+                if (Enabled(false) != (level != 0))
+                    throw new InvalidOperationException("Laser state changed during a frame");
+                liveFrames++;
             }
         }
     }
@@ -332,21 +425,38 @@ public sealed class Hamamatsu
         CancelCheck();
         if (Enabled()) throw new InvalidOperationException("Laser already enabled");
         CancelCheck();
+        bool allocated = false;
         try {
+            if (manual) {
+                Configure();
+                CancelCheck();
+                Check(usb.USB2_allocateBuffer(id, Capacity), "allocateBuffer");
+                allocated = true;
+                CancelCheck();
+            }
             EnablePower(level, true, manual);
             CancelCheck();
             if (!Enabled()) throw new InvalidOperationException("Enable readback was 0");
-            if (manual) WaitForManualOff(level);
+            if (manual) StreamFrames(level);
         } catch (Exception e) {
             Failed(e);
         } finally {
             // Never wait for another UI message before shutdown.
             if (mustDisable) {
                 Cleanup(RequestOff);
+                // Stop any in-flight camera request before checking and retrying
+                // OFF. Never discard a failed command, even if a later one succeeds.
+                if (allocated) Cleanup(StopLiveCapture);
                 Cleanup(() => VerifyOff("after enable check"));
                 if (mustDisable) Cleanup(Disable);
                 mustDisable = true;
                 Cleanup(() => VerifyOff("at end of enable check"));
+            }
+            // Release the buffer only after requesting and checking OFF.
+            if (allocated) {
+                ReleaseLiveBuffer();
+                mustDisable = true;
+                Cleanup(() => VerifyOff("after manual buffer release"));
             }
         }
         if (failures.Count > 0) throw new InvalidOperationException(failures[0]);
@@ -407,28 +517,35 @@ public sealed class Hamamatsu
             Thread.Sleep(25);
             CancelCheck();
             if (timer.ElapsedMilliseconds < CycleUs / 1000 + 150) continue;
-            long frames = 0, last = -1;
-            long result = usb.USB2_getCaptureStatus(id, ref frames, ref last);
+            ushort[] pixels = PollFrame(timer);
             CancelCheck();
-            if (timer.ElapsedMilliseconds >= 8000) break;
-            if (result == 1) continue;  // Only this API returns 1 for "no frame yet".
-            Check(result, "getCaptureStatus");
-            if (frames == 0) continue;
-            if (frames < 1 || frames > Capacity || last < 0 || last >= Capacity)
-                throw new InvalidOperationException("Invalid frame metadata");
-            long first = (last - frames + 1 + Capacity) % Capacity;
-            var header = new ushort[256];
-            var pixels = new ushort[Pixels];
-            var times = new ulong[1];
-            Check(usb.USB2_getImageHeaderData(id, ref header, ref pixels, first, 1, ref times),
-                  "getImageHeaderData");
-            if (header == null || header.Length == 0 || header[0] != 0 ||
-                pixels == null || pixels.Length != Pixels)
-                throw new InvalidOperationException("Incomplete or invalid frame");
-            CancelCheck();
-            if (timer.ElapsedMilliseconds >= 8000) break;
-            return pixels;
+            if (pixels != null) return pixels;
         }
         throw new TimeoutException("No valid frame within 8 seconds");
+    }
+
+    ushort[] PollFrame(Stopwatch timer)
+    {
+        long frames = 0, last = -1;
+        long result = usb.USB2_getCaptureStatus(id, ref frames, ref last);
+        if (timer.ElapsedMilliseconds >= 8000)
+            throw new TimeoutException("No valid frame within 8 seconds");
+        if (result == 1) return null;  // Only this API returns 1 for "no frame yet".
+        Check(result, "getCaptureStatus");
+        if (frames == 0 || next.IsCompleted) return null;
+        if (frames < 1 || frames > Capacity || last < 0 || last >= Capacity)
+            throw new InvalidOperationException("Invalid frame metadata");
+        long first = (last - frames + 1 + Capacity) % Capacity;
+        var header = new ushort[256];
+        var pixels = new ushort[Pixels];
+        var times = new ulong[1];
+        Check(usb.USB2_getImageHeaderData(id, ref header, ref pixels, first, 1, ref times),
+              "getImageHeaderData");
+        if (header == null || header.Length == 0 || header[0] != 0 ||
+            pixels == null || pixels.Length != Pixels)
+            throw new InvalidOperationException("Incomplete or invalid frame");
+        if (timer.ElapsedMilliseconds >= 8000)
+            throw new TimeoutException("No valid frame within 8 seconds");
+        return pixels;
     }
 }

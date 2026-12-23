@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 import math
 
+from . import focus
 from .motion import COUNTS_PER_MM, LEGACY_MAX_MM, SERIALS, at_z_home
 
 
@@ -13,7 +14,7 @@ class ZeroPlan:
     start: float = 0.
     nx: int = field(default=1, init=False)
     ny: int = field(default=1, init=False)
-    focus_mode: str = "silicon"
+    focus_mode: str = focus.MODE
     clearance: float = field(default=0., init=False)
 
     @property
@@ -42,8 +43,8 @@ class ZeroPlan:
         return [self.first_count + round(span * i / self.intervals) for i in range(self.intervals + 1)]
 
     def validate(self, rows=None):
-        if self.focus_mode not in ("broadband", "silicon"):
-            raise ValueError("Choose Broadband or Silicon for the focus signal.")
+        if self.focus_mode != focus.MODE:
+            raise ValueError("This station supports only automatic multi-metric focus.")
         if (set(self.origin) != set(SERIALS) or
                 any(type(v) not in (float, int) or not math.isfinite(v)
                     for v in (*self.origin.values(), self.maximum, self.step, self.start))):
@@ -76,21 +77,15 @@ class ZeroPlan:
     def grid(self):
         yield self.origin["X"], self.origin["Y"]
 
-    def detected(self, score, noise):
-        # The silicon analysis already gives rejected lines a score of zero.
-        # Broadband contrast can be positive even on a noise-only spectrum.
-        return score > 0 if self.focus_mode == "silicon" else score >= 6 * noise
-
 
 # Only the simulation path uses these values. The live upper bound starts blank.
 ZERO_DEMO = ZeroPlan(dict(X=0., Y=0., Z=0.), 10., start=.1)
 
 
-def search(plan, move, shot, choose, report):
-    """Find the strongest confirmed signal within the reviewed interval."""
+def search(plan, move, shot, report):
+    """Only Z can move. Refine the best observed position inside its bracket."""
     coarse = plan.coarse_counts()
     first = None
-    signal = "resolved silicon line" if plan.focus_mode == "silicon" else "broadband signal above threshold"
 
     def sweep(phase, targets):
         nonlocal first
@@ -98,31 +93,30 @@ def search(plan, move, shot, choose, report):
         for i, target in enumerate(targets):
             if phase != "coarse" or i or target:
                 move("Z", target / COUNTS_PER_MM)
-            z, score, noise = shot(phase)
+            z, measured = shot(phase)
             if samples and z <= samples[-1][0]:
                 raise RuntimeError("Z did not advance through the search grid.")
-            samples.append((z, score, noise))
-            if first is None and plan.detected(score, noise):
+            samples.append((z, measured))
+            if first is None and measured.detected:
                 first = z
-                report(message=f"First {signal} at Z {z:.5f} mm. Comparing the full interval.")
-        if not any(plan.detected(s, n) for _, s, n in samples):
-            raise RuntimeError(f"No {signal} in the {phase} search. Range unchanged.")
-        _, peak = choose(samples, phase == "coarse")
-        index = max(range(len(samples)), key=lambda j: samples[j][1])
-        return index, peak, samples
+                report(message=f"First supported signal at Z {z:.5f} mm. Comparing the full interval.")
+        index = focus.choose(samples, coarse=phase == "coarse")
+        return index, samples[index]
 
-    i, coarse_peak, _ = sweep("coarse", coarse)
+    i, (coarse_z, coarse_peak) = sweep("coarse", coarse)
     lo, hi = coarse[i - 1], coarse[i + 1]
     fine = [lo + round((hi - lo) * j / 10) for j in range(11)]
-    report(message=f"Refining strongest {plan.focus_mode} response between {lo/COUNTS_PER_MM:.5f} "
+    report(message=f"Refining the strongest response between {lo/COUNTS_PER_MM:.5f} "
                    f"and {hi/COUNTS_PER_MM:.5f} mm.")
-    j, peak, samples = sweep("fine", fine)
-    if (peak < .60 * coarse_peak or
-            max(samples[j - 1][1], samples[j + 1][1]) < .25 * peak):
-        raise RuntimeError(f"Isolated or inconsistent {plan.focus_mode} response. No focus confirmed.")
-    best = samples[j][0]
+    _, (best, fine_peak) = sweep("fine", fine)
+    focus.check_refinement(coarse_peak, fine_peak)
+    if not lo/COUNTS_PER_MM < best < hi/COUNTS_PER_MM:
+        raise RuntimeError("Focus unconfirmed. Fine position outside its bracket.")
     move("Z", best)
-    return dict(first_detection_mm=first, start_mm=coarse[0]/COUNTS_PER_MM,
-                coarse_count=len(coarse), fine_count=len(fine),
-                coarse_best_mm=coarse[i]/COUNTS_PER_MM, best_z_mm=best,
-                coarse_peak=coarse_peak, fine_peak=peak, end_mm=coarse[-1]/COUNTS_PER_MM)
+    result = dict(first_detection_mm=first, start_mm=coarse[0]/COUNTS_PER_MM,
+                  coarse_count=len(coarse), fine_count=len(fine),
+                  coarse_best_mm=coarse_z, best_z_mm=best,
+                  coarse_peak=coarse_peak.score, fine_peak=fine_peak.score,
+                  coarse_fine_similarity=focus.similarity(coarse_peak, fine_peak),
+                  end_mm=coarse[-1]/COUNTS_PER_MM)
+    return result, coarse_peak, fine_peak

@@ -1,4 +1,6 @@
 """Offline tests for the local motion preview and station worker."""
+from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
@@ -7,7 +9,7 @@ from unittest.mock import ANY, patch
 from raman import controller
 from raman.manual import ManualCommand, prepare
 from raman.motion import COUNTS_PER_MM, SERIALS, MotionError
-from raman.workflow import ID
+from raman.workflow import DEMO, ID
 
 
 def feedback():
@@ -76,10 +78,13 @@ class ManualWorkerTests(unittest.TestCase):
         self.device = self.sensor.return_value.__enter__.return_value
         self.device.info = dict(model=ID[0], serial=ID[1], pixels=2048, adc_bits=16, laser_enabled=False)
         no_access = AssertionError("Unexpected USB, scan or upload request")
-        self.enterContext(patch.object(controller, "inspect", side_effect=no_access))
-        self.enterContext(patch.object(controller, "acquire", side_effect=no_access))
+        self.inspect = self.enterContext(patch.object(controller, "inspect", side_effect=no_access))
+        self.acquire = self.enterContext(patch.object(controller, "acquire", side_effect=no_access))
+        self.position = self.enterContext(patch.object(controller.reference, "read_manual_position",
+                                                       side_effect=no_access))
         self.upload = self.enterContext(patch.object(controller.transfer, "upload", side_effect=no_access))
-        self.ctl = controller.Controller()
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ctl = controller.Controller(folder / "sessions")
         self.ctl.usb = dict(usb_ok=True, axes=feedback())
         self.ctl.last_probe = time.monotonic()
         self.home = prepare("Y", "home", self.ctl.usb["axes"])
@@ -92,6 +97,9 @@ class ManualWorkerTests(unittest.TestCase):
             self.ctl.thread.join(5)
             self.assertFalse(self.ctl.thread.is_alive())
         self.device.capture.assert_not_called()
+        self.inspect.assert_not_called()
+        self.acquire.assert_not_called()
+        self.position.assert_not_called()
         self.upload.assert_not_called()
 
     def joined(self, state):
@@ -135,7 +143,7 @@ class ManualWorkerTests(unittest.TestCase):
         self.ctl.usb["axes"]["Y"]["counts"] = 123
         with self.assertRaisesRegex(ValueError, "position changed"):
             self.ctl.manual(self.home)
-        self.ctl.approval = ("code", time.monotonic()+60, None)
+        self.ctl.approval = ("code", time.monotonic()+60, DEMO, {})
         with self.assertRaisesRegex(RuntimeError, "approval"):
             self.ctl.manual(self.home)
         self.motor.assert_not_called()
@@ -173,9 +181,12 @@ class ManualWorkerTests(unittest.TestCase):
         self.assertEqual(self.ctl.motion_axis, "Y")
         self.assertEqual(self.ctl.motion_rows["Y"]["counts"], 99)
         self.assertEqual(self.ctl.usb["axes"]["Y"]["counts"], 0)
-        for start in (lambda: self.ctl.manual(self.home), self.ctl.check, self.ctl.simulate):
+        for start in (lambda: self.ctl.manual(self.home), self.ctl.check, self.ctl.dark,
+                      self.ctl.check_manual_position, lambda: self.ctl.review_home(DEMO)):
             with self.assertRaisesRegex(RuntimeError, "active"):
                 start()
+        self.motor.assert_called_once()
+        self.sensor.assert_called_once()
         self.assertEqual(self.ctl.stop()["state"], "STOPPING")
         self.joined("STOPPED")
         self.assertFalse(self.ctl.last_probe)

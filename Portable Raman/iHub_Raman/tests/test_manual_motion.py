@@ -35,6 +35,11 @@ class ManualMotionTests(unittest.TestCase):
         self._home(Z)
         self.message = (2, 1)
 
+    def _queue_home_after_seek(self):
+        # The worker polls events before reading the in-flight status. Leave
+        # one poll for the simulated seek, then deliver exactly one Homed event.
+        self.dll.CC_MessageQueueSize.side_effect = [0, 1, 0, 0]
+
     def test_home_only_selected_axis_and_report_all(self):
         updates = []
         rows = self.m.home("Y", progress=updates.append)
@@ -54,8 +59,10 @@ class ManualMotionTests(unittest.TestCase):
             self.m.move("Y", 1)
 
     def test_transient_switch_during_home(self):
+        self._queue_home_after_seek()
+
         def seek(serial):
-            self.bits[serial] |= 0x202
+            self.bits[serial] |= 0x200 | motion.HOME_CONTACT
             return 0
 
         def arrived(rows):
@@ -110,6 +117,7 @@ class ManualMotionTests(unittest.TestCase):
         self.dll.CC_Home.assert_called_once_with(X)
 
     def test_home_event_with_unstable_position(self):
+        self._queue_home_after_seek()
         reads = iter([0, 0, 1, 12, 12])
         self.dll.CC_GetPosition.side_effect = lambda s: next(reads) if s == X else 0
         with self.assertRaisesRegex(motion.MotionError, "unstable"):
@@ -117,6 +125,8 @@ class ManualMotionTests(unittest.TestCase):
         self.dll.CC_StopImmediate.assert_called_once_with(X)
 
     def test_home_event_far_from_zero(self):
+        self._queue_home_after_seek()
+
         def misaligned(rows):
             self.counts[Y] = 200
 
@@ -125,10 +135,12 @@ class ManualMotionTests(unittest.TestCase):
         self.dll.CC_StopImmediate.assert_called_once_with(Y)
 
     def test_home_stale_feedback_rejects_completion(self):
+        self._queue_home_after_seek()
+
         def stale(rows):
             self.age = 240
 
-        with self.assertRaisesRegex(motion.MotionError, "stale.*Could not confirm"):
+        with self.assertRaisesRegex(motion.MotionError, "stale.*Y stop not confirmed"):
             self.m.home("Y", progress=stale)
         self.dll.CC_StopImmediate.assert_called_once_with(Y)
 

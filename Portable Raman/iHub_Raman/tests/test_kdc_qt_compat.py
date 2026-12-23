@@ -1,13 +1,9 @@
 """Replay the station's KDC101 status pattern against a fake DLL. No USB."""
-import tempfile
 import unittest
-from dataclasses import replace
-from pathlib import Path
 from unittest.mock import patch
 
-from raman import manual, motion, workflow
+from raman import manual, motion
 from tests import test_motion
-from tests.test_workflow import FastCancel
 
 
 CONFIG = dict(soft_mode=1, cw_hardware=2, ccw_hardware=2,
@@ -130,33 +126,14 @@ class QtCompatibilityTests(unittest.TestCase):
             self.dll.CC_MoveToPosition.assert_called_once_with(Z,346)
             self.dll.CC_Home.assert_not_called()
 
-    def test_silicon_focus_through_mock_kinesis_and_synthetic_detector(self):
-        self.stage.close()
-        plan = replace(workflow.DEMO, nx=1, ny=1, focus_mode="silicon")
-        for axis in "XYZ":
-            serial = motion.SERIALS[axis].encode()
-            self.counts[serial] = round(plan.origin[axis] * motion.COUNTS_PER_MM)
-            self.bits[serial] = 0x90300508
-        cancel = FastCancel()
-        stage = motion.Kinesis("mock", plan.limits, cancel)
-        sensor = workflow.SiliconDemoSensor(workflow.DemoStage(plan))
-        sensor.info.update(model=workflow.ID[0], serial=workflow.ID[1],
-                           laser_enabled=False, adc_bits=16, pixels=2048)
-        synthetic = sensor.capture
-        def capture(*, dark):
-            sensor.stage.pos = stage.positions()
-            return synthetic(dark=dark)
-        sensor.capture = capture
-        frames = []
-        def report(**event):
-            if "frame" in event:
-                frames.append(event["frame"])
-        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow, "Spectrometer", side_effect=AssertionError):
-            workflow.acquire(Path(tmp)/"mock", plan, False, cancel, report, hardware=(stage, sensor))
-        self.assertEqual([f["phase"] for f in frames], ["coarse"]*5 + ["fine"]*5 + ["point"])
-        self.assertTrue(frames[-1]["silicon"]["detected"])
-        self.assertAlmostEqual(frames[-1]["position_mm"]["Z"], 4.02, delta=.001)
-        self.assertEqual(self.counts[Z], round(plan.clearance * motion.COUNTS_PER_MM))
-        self.assertTrue(self.dll.CC_MoveToPosition.called)
-        self.assertTrue(all(c.args[0] == Z for c in self.dll.CC_MoveToPosition.call_args_list))
+    def test_focus_review_locks_actual_xy_without_moving(self):
+        self.counts[X] = 40
+        self.counts[Y] = 120
+        rows = self.stage.status()
+        review = motion.home_snapshot(rows, from_zero=True)
+        self.assertEqual(review["counts"], {"X": 40, "Y": 120, "Z": 0})
+        rows["Z"]["backlash_counts"] = 1
+        with self.assertRaisesRegex(motion.MotionError, "backlash"):
+            motion.home_snapshot(rows, from_zero=True)
+        self.dll.CC_MoveToPosition.assert_not_called()
         self.dll.CC_Home.assert_not_called()

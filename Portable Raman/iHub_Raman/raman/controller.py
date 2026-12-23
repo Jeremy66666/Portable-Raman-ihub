@@ -7,11 +7,14 @@ import secrets
 import threading
 import time
 
-from . import reference, transfer
+from . import calibration, reference, transfer
 from .diagnostics import inspect
-from .workflow import DATA, DLL, MOTOR, AXIS, acquire, session_id, identity, save, timestamp
+from .live import LiveFrames
+from .wheel import WheelReview
+from .workflow import DATA, DLL, MOTOR, AXIS, ID, acquire, session_id, identity, save, timestamp
 from .motion import Kinesis, MotionError, active_limits, software_limits, home_snapshot, at_z_home
-from .spectrometer import Power, Spectrometer
+from .spectrometer import Power, Spectrometer, validate_integration
+from .spectrum_data import current_reference, reference_proposal
 from .zero_focus import ZeroPlan
 
 MANUAL_LASER = ("LASER_STARTING", "LASER_ENABLED", "LASER_STOPPING")
@@ -37,8 +40,42 @@ class Controller:
                           total=0, task_id="", destination=transfer.DESTINATION, simulated=False)
         self.last_probe = 0
         self.last_ui_tick = 0.
+        self.live = None
         self.manual_marker = self.data / "laser_checks" / "manual_pending.json"
         self.laser_fault = self.manual_marker.exists()
+        self.profile_path = self.data.parent / "Portable_Raman_Config" / "calibration.json"
+        self.profile = None
+        self.profile_error = ""
+        self.reference_frame = None
+        try:
+            self.profile = calibration.load_profile(self.profile_path, ID[1])
+        except (ValueError, OSError) as exc:
+            self.profile_error = str(exc)
+            self.report(message=f"Calibration unavailable. Using nominal 785 nm. {exc}")
+
+    def set_calibration(self, proposal=None, source=None, frame=None):
+        """Local settings only. Arming a scan locks the current calibration."""
+        with self.lock:
+            self._idle()
+            if proposal is None:
+                calibration.reset_profile(self.profile_path, ID[1])
+                self.profile = None
+            else:
+                if not frame or not source or not current_reference(frame):
+                    raise ValueError("Review a reference acquired today.")
+                if source.get("origin") == "Station":
+                    if (frame is not self.reference_frame or frame is not self.frame or
+                            frame.get("session_id") != source.get("session_id") or
+                            frame.get("instrument", {}).get("serial") != ID[1]):
+                        raise ValueError("The reference changed. Review a current measurement.")
+                elif source.get("origin") != "Viewer" or frame.get("format") != "RamanSpectrumViewer":
+                    raise ValueError("Unknown calibration source.")
+                if proposal != reference_proposal(frame, proposal["method"] == "Lorentzian"):
+                    raise ValueError("The spectrum changed. Review the reference again.")
+                self.profile = calibration.save_profile(self.profile_path, ID[1], proposal, source)
+            self.profile_error = ""
+            self.reference_frame = None
+            self.report(message="Wavenumber settings saved for future acquisitions. Saved spectra unchanged.")
 
     def _expire(self):
         if self.approval and time.monotonic() >= self.approval[1]:
@@ -121,14 +158,22 @@ class Controller:
         action = "Verify shutdown on site, then select Verify OFF."
         try:
             pending = json.loads(self.manual_marker.read_text(encoding="utf-8"))
+            if pending.get("operation")=="Calibration":
+                return "Calibration shutdown needs verification. " + action
             sid = pending["session_id"]
             if re.fullmatch(r"raman_\d{8}_\d{6}_[a-f0-9]{8}", sid):
                 path = self.manual_marker.parent / sid / "incomplete.json"
-                events = json.loads(path.read_text(encoding="utf-8"))["laser_steps"]
+                report = json.loads(path.read_text(encoding="utf-8"))
+                events = report["laser_steps"]
+                trigger = report.get("stop_trigger")
+                if isinstance(trigger,dict) and trigger.get("detail"):
+                    action = f"Stop trigger · {str(trigger['detail'])[:200].rstrip('.')}. {action}"
                 first = next(i for i,step in enumerate(events) if step.endswith(" OFF command accepted"))
-                replies = [s.split("=")[-1] for s in events[first+1:] if " getLDPowerEnable=" in s]
-                if replies[:1]==["1"] and replies[-2:]==["0","0"]:
-                    return "Last session: first OFF readback was ON, then two OFF readings. " + action
+                retry = next(i for i,s in enumerate(events) if i>first and s.endswith(" OFF command accepted"))
+                def replies(steps):
+                    return [s.split("=")[-1] for s in steps if " getLDPowerEnable=" in s]
+                if replies(events[first+1:retry])[:1]==["1"] and replies(events[retry+1:])[-2:]==["0","0"]:
+                    return "First OFF readback was ON. Repeated OFF request followed by two OFF readings. " + action
         except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError):
             pass
         return "Manual shutdown needs verification. " + action
@@ -207,7 +252,17 @@ class Controller:
             with self.lock:
                 self.motion_rows = rows
 
+        def on_axis(current):
+            with self.lock:
+                if self.cancel.is_set():
+                    raise InterruptedError("Stop requested before Home.")
+                self.motion_axis = current
+                self.report(message=f"Home XYZ · home {current} ({'XYZ'.index(current)+1}/3)")
+
         def run():
+            stage = None
+            started = timestamp()
+            outcome = "interrupted"
             try:
                 with Kinesis(MOTOR, cancel=self.cancel, timeout=90 if home else 30) as stage, \
                         Spectrometer(DLL, self.cancel.is_set) as sensor:
@@ -215,19 +270,42 @@ class Controller:
                     if self.cancel.is_set():
                         raise InterruptedError("Manual command cancelled.")
                     if home:
-                        rows = stage.home(axis, progress=progress)
+                        if axis == "XYZ":
+                            rows = stage.home_xyz(command, sensor.verify_off, progress=progress, on_axis=on_axis)
+                        else:
+                            rows = stage.home(axis, progress=progress)
+                        sensor.verify_off()
                     else:
                         rows = stage.manual_move(axis, command.target_mm, command.limits,
                                                  command.expected_counts, progress=progress)
                 with self.lock:
                     if self.cancel.is_set():
                         raise InterruptedError("Stop requested. Verify the stage and run Check USB.")
-                    row = rows[axis]
-                    self.usb["axes"] = rows
+                    self.usb.update(axes=rows, sensor=sensor.info.copy())
                     self.last_probe = time.monotonic()
+                    if axis == "XYZ":
+                        outcome = "complete"
+                        self.report(state="IDLE",message="Home XYZ complete. All three Homed events and zero positions verified.")
+                        return
+                    row = rows[axis]
                     result = "homed" if home else "position confirmed"
                     self.report(state="IDLE", message=f"{axis} {result} · {row['counts']:,} counts · {row['mm']:.5f} mm.")
+            except Exception as error:
+                outcome = str(error)
+                raise
             finally:
+                # Write only after the motor and spectrometer contexts have exited.
+                if axis == "XYZ" and getattr(stage, "xyz_traces", None):
+                    try:
+                        folder = self.data / "diagnostics" / session_id()
+                        folder.mkdir(parents=True, exist_ok=False)
+                        axes = {a:dict(t.summary, samples=list(t.samples)) for a,t in stage.xyz_traces.items()}
+                        save(folder/"home_xyz.json", dict(started_utc=started, ended_utc=timestamp(),
+                             outcome=outcome, axes=axes, simulated=False))
+                    except Exception as log_error:
+                        with self.lock:
+                            self.events.append((time.strftime("%H:%M:%S"),"HOMING",
+                                                f"Could not save Home XYZ diagnostics. {log_error}"))
                 with self.lock:
                     self.motion_axis = None
                     self.motion_rows = {}
@@ -236,6 +314,8 @@ class Controller:
             self._idle()
             if not self.usb.get("usb_ok") or not self.last_probe or time.monotonic()-self.last_probe > 300:
                 raise RuntimeError("Run Check USB first. Readings expire after five minutes.")
+            if self.manual_marker.exists():
+                raise RuntimeError("Unresolved laser shutdown. Verify OFF first.")
             command.validate(self.usb["axes"])
             self.motion_axis = axis
             self.motion_rows = self.usb["axes"]
@@ -250,16 +330,19 @@ class Controller:
         with self.lock:
             return self._queue("LOGIN","Complete Globus sign-in in your browser.",run)
 
-    def dark(self):
+    def dark(self, integration_ms=100):
         """Standalone dark reference. No laser-enable request and no motor access."""
+        integration_ms = validate_integration(integration_ms)
         def run():
             with Spectrometer(DLL, self.cancel.is_set) as sensor:
                 identity(sensor.info)
+                sensor.configure_integration(integration_ms)
                 pixels = sensor.capture(dark=True)
                 if max(pixels) >= sensor.info["saturation"]:
                     raise RuntimeError("Dark frame saturated. Verify the optical cover.")
                 frame = dict(phase="dark", utc=timestamp(), counts=pixels,
-                             shift_cm_1=AXIS, instrument=sensor.info)
+                             shift_cm_1=calibration.apply_axis(AXIS, self.profile),
+                             calibration=self.profile, instrument=sensor.info.copy(), integration_ms=integration_ms)
             if self.cancel.is_set():
                 raise InterruptedError("Dark capture cancelled.")
             path = self.data/"dark_frames"/(session_id()+".json")
@@ -267,7 +350,7 @@ class Controller:
             save(path, frame)
             self.report(frame=frame, state="DARK_SAVED", message=f"Dark frame saved to {path}")
         with self.lock:
-            return self._queue("DARK", "Reading a dark frame with the laser disabled.", run,
+            return self._queue("DARK", f"Reading a {integration_ms} ms dark frame with the laser disabled.", run,
                                session_id="", point=0, total=0, simulated=False, task_id="", destination="")
 
     def reference_ready(self, power=Power.LOW):
@@ -279,32 +362,117 @@ class Controller:
             identity(self.usb["sensor"])
             return self.last_probe, reference.stationary(self.usb["axes"]), power
 
-    def laser_on(self, reviewed):
+    def capture_reference(self, reviewed):
+        """Local one-shot reference. Never enables a calibration automatically."""
+        with self.lock:
+            self._idle()
+            if self.reference_ready(Power.LOW) != reviewed or software_limits(self.usb["axes"]):
+                raise RuntimeError("Check the stationary axes and review again.")
+            sid = session_id()
+            folder = self.data / "calibration" / sid
+            profile = self.profile
+            deadline = time.monotonic()+30
+            def run():
+                try:
+                    frame, rows, checked = reference.calibration_pair(
+                        folder, reviewed[1], deadline, self.cancel,
+                        lambda: time.monotonic()-self.last_ui_tick < .8, self.manual_marker)
+                except Exception as exc:
+                    if not self.manual_marker.exists():
+                        raise
+                    with self.lock:
+                        self.laser_fault = True
+                        self.report(state="LASER_FAULT", message=f"Verify shutdown on site before Verify OFF. {exc}")
+                    return
+                frame.update(phase="reference", session_id=sid, calibration=profile,
+                             shift_cm_1=calibration.apply_axis(AXIS, profile))
+                save(folder/"reference.json", frame)
+                with self.lock:
+                    if self.cancel.is_set():
+                        raise InterruptedError("Calibration cancelled. No change applied.")
+                    self.usb["axes"] = rows
+                    self.last_probe = checked
+                    self.display_kind = "Silicon reference"
+                    self.reference_frame = frame
+                    self.report(frame=frame, state="REFERENCE_SAVED",
+                                message="Reference saved. SDK OFF. Verify shutdown on site. Review the peak before applying.")
+            self.last_probe = 0
+            self.reference_frame = None
+            self.frame, self.history, self.display_kind = None, [], ""
+            return self._queue("CALIBRATING", "Fixed position · one dark frame and one Low reference.",
+                               run, session_id=sid, point=0, total=0, simulated=False, task_id="", destination="")
+
+    def check_manual_position(self):
+        """Read actual positions for one local review. No motion or exposure."""
+        with self.lock:
+            self._idle()
+            if self.manual_marker.exists() or not self.usb.get("usb_ok"):
+                raise RuntimeError("Check USB and verify laser shutdown first.")
+            def run():
+                rows, sensor, checked = reference.read_manual_position(self.cancel)
+                with self.lock:
+                    if self.cancel.is_set():
+                        raise InterruptedError("Position check cancelled.")
+                    self.usb.update(axes=rows, sensor=sensor)
+                    self.last_probe = checked
+                    self.report(state="IDLE",message="SDK OFF. Positions refreshed for manual review.")
+            self.last_probe = 0
+            self._queue("CHECKING_AXES", "Reading positions before manual review...",run)
+            return self.thread
+
+    def laser_on(self, reviewed, *, wheel, integration_ms, start_monitor):
         """Hold the USB session for a local operator. Never callable through iHub."""
         with self.lock:
             power = Power.require(reviewed[2])
+            if self.manual_marker.exists():
+                raise RuntimeError("Verify previous shutdown first.")
+            integration_ms = validate_integration(integration_ms)
+            if (type(start_monitor) is not bool or type(wheel) is not WheelReview or
+                    WheelReview.review(self.usb["axes"], wheel.bounds()) != wheel):
+                raise RuntimeError("Manual XYZ review missing or changed. Laser remains disabled.")
             if self.reference_ready(power) != reviewed:
                 raise RuntimeError("Device feedback changed. Check USB and review again.")
             sid = session_id()
             folder = self.data / "laser_checks" / sid
             deadline = time.monotonic()+30
+
+            def display(frame, title):
+                with self.lock:
+                    if self.state["state"] == "LASER_ENABLED" and not self.cancel.is_set():
+                        self.display_kind = title
+                        self.report(frame=frame)
+
+            def notify(text):
+                with self.lock:
+                    self.events.append((time.strftime("%H:%M:%S"), "LASER_FRAME", text))
+                    if self.state["state"] == "LASER_ENABLED" and not self.cancel.is_set():
+                        saved = text.startswith("Single Scan saved")
+                        self.state["message"] = ("Single Scan saved." if saved else "Single Scan not saved.") + (
+                            " Laser remains ON. Use Laser OFF to end emission.")
+
+            frames = LiveFrames(folder, power, copy.deepcopy(self.profile), reviewed[1], display, notify,
+                                wheel=wheel, integration_ms=integration_ms, start_monitor=start_monitor)
+            self.live = frames
             def ui_alive():
                 return time.monotonic()-self.last_ui_tick < .8
             def enabled():
                 with self.lock:
                     if not self.cancel.is_set():
-                        self.report(state="LASER_ENABLED",message=f"SDK ON · {power.label} preset. "
-                                    "Use Laser OFF to end manual control. Optical output unverified.")
+                        action = "Live Monitor running." if start_monitor else "Choose Monitor or Single Scan."
+                        self.report(state="LASER_ENABLED",message=f"SDK ON · {power.label} · {integration_ms} ms. {action} "
+                                    "Laser OFF ends emission. Optical output unverified.")
             def run():
                 try:
                     try:
                         final_rows, checked_at = reference.manual_laser(
-                            folder,reviewed[1],deadline,self.cancel,power,ui_alive,enabled)
-                    except InterruptedError as exc:
-                        if not self.cancel.is_set():
+                            folder,reviewed[1],deadline,self.cancel,power,ui_alive,enabled,frames)
+                    except Exception as exc:
+                        if self.manual_marker.exists():
                             raise
-                        self.manual_marker.unlink(missing_ok=True)
-                        self.report(state="STOPPED",message=f"{exc} Verify shutdown on site.")
+                        # Failure before the pending marker was created cannot
+                        # be reported as a completed exposure or shutdown.
+                        self.report(state="STOPPED" if self.cancel.is_set() else "ERROR",
+                                    message=f"Manual start interrupted. Verify the instrument. {exc}")
                         return
                     self.manual_marker.unlink(missing_ok=True)
                 except Exception as exc:
@@ -312,55 +480,49 @@ class Controller:
                         self.laser_fault = True
                         self.report(state="LASER_FAULT",message=f"{self.recovery_notice()} {exc}")
                     return
-                # Only a successful OFF, unchanged encoders and clean device close
-                # provide fresh feedback. Never refresh on cancellation or failure.
+                finally:
+                    # Never wait on the save thread until after driver shutdown.
+                    frames.close()
+                    with self.lock:
+                        self.live = None
+                # Only a clean shutdown with stationary feedback renews the position cache.
                 with self.lock:
                     self.usb["axes"] = final_rows
-                    self.last_probe = checked_at
+                    self.last_probe = 0 if any(r["moving"] for r in final_rows.values()) else checked_at
                     self.report(state="LASER_DISABLED",message=f"SDK OFF twice after {power.label}. "
                                 "Verify physical shutdown at the instrument.")
             self.last_probe = 0
             self.frame, self.history, self.display_kind = None, [], ""
-            return self._queue("LASER_STARTING", f"Checking axes before manual ON at {power.label}. Laser OFF cancels.",
+            return self._queue("LASER_STARTING", f"Checking XYZ before manual ON at {power.label} · {integration_ms} ms. Laser OFF cancels.",
                                run,session_id=sid,point=0,total=0,simulated=False,task_id="",destination="")
 
-    def laser_off(self):
+    def detector_request(self, *, single):
+        """Only the local manual worker can act on this request."""
+        with self.lock:
+            if (not self.active or self.closing or self.laser_fault or self.cancel.is_set()
+                    or self.state["state"] != "LASER_ENABLED" or self.live is None):
+                return
+            if single:
+                if self.live.single():
+                    self.report(message="Reading one stationary spectrum. Laser remains ON.")
+            elif self.live.monitor_session:
+                self.laser_off("End Monitor")
+            else:
+                running = self.live.toggle()
+                self.report(message=("Monitor running. " if running else "Preview stopped. ") +
+                            "Laser remains ON. Use Laser OFF to end emission.")
+
+    def laser_off(self, reason="Laser OFF button"):
         """Idempotent OFF request, including while the SDK is opening."""
         with self.lock:
             if self.active and self.state["state"] in MANUAL_LASER:
                 self.cancel.set()
                 if self.state["state"] != "LASER_STOPPING":
+                    if self.live is not None:
+                        self.live.note_stop("local_request", reason)
                     self.report(state="LASER_STOPPING",message="OFF requested. Verify shutdown on site. "
                                 "Use hardware shutdown immediately if uncertain.")
             return self.snapshot()
-
-    def silicon_check(self, reviewed):
-        """One locally confirmed reference. Never offered through the broker."""
-        with self.lock:
-            power = Power.require(reviewed[2])
-            if self.reference_ready(power) != reviewed:
-                raise RuntimeError("Device feedback changed. Check USB and review again.")
-            sid = session_id()
-            folder = self.data / "silicon_checks" / sid
-            deadline = time.monotonic()+30
-            def run():
-                try:
-                    frame, result = reference.measure(folder,reviewed[1],deadline,self.cancel,self.report,power)
-                except InterruptedError:
-                    raise
-                except Exception as exc:
-                    # Do not let a concurrent stop hide a shutdown or position failure.
-                    self.report(state="ERROR",message=f"Verify laser OFF on site. {exc}")
-                    return
-                self.report(message=f"SDK readback OFF after {power.label} frame. No motion or upload.")
-                self.report(message=f"Local reference saved in silicon_checks/{sid}.")
-                self.report(state="REFERENCE_SAVED", point=1, frame=frame,
-                            message=result["summary"]+"  No autofocus.")
-            self.last_probe = 0
-            self.frame, self.history = None, []
-            self.display_kind = "Stationary Si check"
-            return self._queue("REFERENCE","Checking stationary axes and acquiring a laser-off baseline.",
-                               run,session_id=sid,point=0,total=1,simulated=False,task_id="",destination="")
 
     def pause(self):
         with self.lock:
@@ -437,9 +599,10 @@ class Controller:
         folder = self.data/sid
         self.frame, self.history = None,[]
         self.display_kind = "Acquisition"
+        profile = copy.deepcopy(self.profile)
         def run():
             acquire(folder, plan, False, self.cancel, self.report,
-                    checkpoint=self._checkpoint, reviewed_home=reviewed)
+                    checkpoint=self._checkpoint, reviewed_home=reviewed, profile=profile)
             with self.lock:
                 if self.cancel.is_set():
                     self.report(state="STOPPED",message="Data saved. No upload submitted.")
@@ -466,11 +629,11 @@ class Controller:
     def stop(self):
         with self.lock:
             if self.state["state"] in MANUAL_LASER:
-                return self.laser_off()
+                return self.laser_off("Stop or window close")
             if self.approval:
                 self.approval = None
                 self.report(state="IDLE",message="Scan approval revoked.")
-            elif self.active and self.state["state"] in ("SCANNING","SIMULATING","STOPPING","PAUSED","PAUSING","DARK","HOMING","MOVING","REFERENCE"):
+            elif self.active and self.state["state"] in ("SCANNING","SIMULATING","STOPPING","PAUSED","PAUSING","DARK","HOMING","MOVING","CHECKING_AXES","CALIBRATING"):
                 self.cancel.set()
                 self.hold.clear()
                 self.report(state="STOPPING",message="Stopping. Verify the laser and motion at the instrument.")

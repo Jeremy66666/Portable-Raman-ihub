@@ -1,4 +1,4 @@
-"""From-zero silicon search through the acquisition loop, using only test doubles."""
+"""From-zero sample-independent search through the acquisition loop, using only test doubles."""
 import json
 import math
 import tempfile
@@ -16,6 +16,7 @@ class Stage(w.DemoStage):
     def __init__(self, plan):
         super().__init__(plan)
         self.moves = []
+        self.home_calls = 0
 
     def check_ready(self):
         rows = super().check_ready()
@@ -24,13 +25,21 @@ class Stage(w.DemoStage):
                        counts=round(row["mm"] * w.COUNTS_PER_MM), faults=[], age_ms=10)
         return rows
 
+    def home_for_focus(self, reviewed, verify_off, *, diagnostics):
+        if self.moves or self.home_calls:
+            raise AssertionError("Expected exactly one Z Home before all moves")
+        verify_off()
+        self.home_calls += 1
+        self.pos["Z"] = 0.
+        return self.check_ready()
+
     def move(self, axis, target):
         self.moves.append((axis, target))
         return super().move(axis, target)
 
 
 class Detector(w.DemoSensor):
-    """A stronger unrelated band peaks well before the silicon focus."""
+    """Exercise the trajectory and abort paths without a material-specific band."""
     def __init__(self, stage, case):
         super().__init__(stage)
         self.info.update(model=w.ID[0], serial=w.ID[1], laser_enabled=False,
@@ -38,10 +47,16 @@ class Detector(w.DemoSensor):
         self.case = case
         self.lights = []
         self.fine_frames = 0
-        self.si = [math.exp(-.5*((x-520.7)/4.25)**2) for x in w.AXIS]
-        self.other = [math.exp(-.5*((x-1002)/5)**2) for x in w.AXIS]
+        self.last_steps = []
+        self.profile = [math.exp(-.5*((x-1002)/5)**2) for x in w.AXIS]
+
+    def verify_off(self):
+        if self.info["laser_enabled"]:
+            raise AssertionError("Unexpected laser-enable state")
 
     def capture(self, *, dark):
+        if self.stage.home_calls != 1:
+            raise AssertionError("Capture before Z Home")
         if dark:
             return [3800]*len(w.AXIS)
         z = self.stage.pos["Z"]
@@ -56,8 +71,7 @@ class Detector(w.DemoSensor):
             peak = 1500 if abs(z-.64) < .0001 else 0
         if self.case == "missing" or (self.case == "lost repeat" and self.fine_frames >= 11):
             peak = 0
-        interference = 5000*math.exp(-((z-.24)/.04)**2)
-        return [3800+round(peak*s + interference*t) for s, t in zip(self.si, self.other)]
+        return [3800 + round(peak * strength) for strength in self.profile]
 
 
 class ZeroSearchTests(unittest.TestCase):
@@ -83,10 +97,12 @@ class ZeroSearchTests(unittest.TestCase):
                 if case == "cancel" and phase == "coarse":
                     cancel.set()
 
-        w.acquire(self.folder, self.plan, False, cancel, report, hardware=(self.stage, self.sensor))
+        w.acquire(self.folder, self.plan, False, cancel, report, hardware=(self.stage, self.sensor),
+                  reviewed_home={"counts": {axis: 0 for axis in "XYZ"}})
 
-    def test_sweep_from_home_finds_silicon_away_from_legacy_height(self):
+    def test_sweep_from_home_finds_an_interior_peak_and_returns(self):
         self.acquire("normal")
+        self.assertEqual(self.stage.home_calls, 1)
         self.assertEqual(self.sensor.lights[0], 0)
         self.assertEqual(self.phases, ["coarse"]*31 + ["fine"]*11 + ["point"])
         for i, z in enumerate(self.sensor.lights[:31]):
@@ -94,6 +110,7 @@ class ZeroSearchTests(unittest.TestCase):
         self.assertTrue(all(a == "Z" and 0 <= z <= 1.2 for a, z in self.stage.moves))
         self.assertEqual(self.stage.pos, dict(X=0., Y=0., Z=0.))
         result = json.loads((self.folder/"completion.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["plan"]["focus_mode"], "multi_metric")
         summary = result["zero_search"]
         self.assertAlmostEqual(summary["confirmed_z_mm"], .654, delta=.01)
         self.assertLess(0., summary["first_detection_mm"])
@@ -107,6 +124,7 @@ class ZeroSearchTests(unittest.TestCase):
 
     def test_bounded_sample_grid_and_operator_limits(self):
         plan=ZERO_DEMO.validate()
+        self.assertEqual(plan.focus_mode, "multi_metric")
         coarse=plan.coarse_counts()
         self.assertEqual(len(coarse),249)
         self.assertEqual(plan.exposure_count,261)

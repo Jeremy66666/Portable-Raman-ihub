@@ -4,7 +4,6 @@ import json
 import math
 import os
 import random
-import statistics
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -12,7 +11,7 @@ from pathlib import Path
 
 from .motion import (Kinesis, MotionError, SERIALS, ACTUATOR_MODEL, ACTUATOR_SERIALS,
                      COUNTS_PER_MM, LEGACY_MAX_MM, at_z_home)
-from . import silicon, zero_focus
+from . import calibration, focus, zero_focus
 from .spectrometer import Spectrometer
 from .devices import SPECTROMETER
 
@@ -59,7 +58,7 @@ class Plan:
     dy: float
     radius: float
     clearance: float
-    focus_mode: str = "broadband"
+    focus_mode: str = focus.MODE
 
     def grid(self):
         for y in range(self.ny):
@@ -68,8 +67,8 @@ class Plan:
                 yield self.origin["X"] + x*self.dx, self.origin["Y"] + y*self.dy
 
     def validate(self, rows=None, *, after_home=False):
-        if self.focus_mode not in ("broadband", "silicon"):
-            raise ValueError("Choose broadband or silicon autofocus.")
+        if self.focus_mode != focus.MODE:
+            raise ValueError("This station supports only automatic multi-metric focus.")
         if any(type(n) is not int or not 1 <= n <= 100 for n in (self.nx, self.ny)) or self.nx*self.ny > 400:
             raise ValueError("Enter 1–100 points per axis and no more than 400 XY points in total.")
         if not all(math.isfinite(v) for v in (self.dx, self.dy, self.radius, self.clearance)):
@@ -111,40 +110,15 @@ class Plan:
 DEMO = Plan(dict(X=6., Y=8., Z=4.), {a:[1.,12.] for a in AXES}, 2, 2, .05, .05, .08, 3.7)
 
 
-def score(frame, dark):
-    """Median-3 removes isolated spikes. Estimate prominent Raman peaks above
-    a local baseline, with a robust first-difference noise estimate."""
-    raw = [p-d for p,d,w in zip(frame,dark,AXIS) if 250 <= w <= 2400]
-    sm = [sorted(raw[i-1:i+2])[1] for i in range(1,len(raw)-1)]
-    diff = [abs(a-b) for a,b in zip(raw,raw[1:])]
-    noise = max(1., statistics.median(diff)/.954)
-    # Local top-hat contrast against two side bands, in ADC counts.
-    peaks = [sm[i] - (sm[i-16]+sm[i+16])/2 for i in range(16,len(sm)-16)]
-    strength = sum(sorted(peaks, reverse=True)[:12])/12
-    return max(0.,strength-2*noise), noise
-
-
-def choose(samples, coarse):
-    best = max(range(len(samples)), key=lambda i: samples[i][1])
-    z, peak, noise = samples[best]
-    if peak < 6*noise:
-        raise RuntimeError("Focus signal too weak. Check the sample and starting height.")
-    edge = max(samples[0][1], samples[-1][1])
-    if best in (0,len(samples)-1) or peak-edge < max((.12 if coarse else .05)*peak,3*noise):
-        raise RuntimeError(("Coarse" if coarse else "Fine") + " focus at edge or curve too flat. The search range was not extended.")
-    return z, peak
-
-
-def focus_trace_row(plan, name, data):
-    """Keep the silicon peak columns empty for a broadband contrast measurement."""
-    strength, noise = data["score"], data["noise"]
-    line = data["silicon"] if plan.focus_mode == "silicon" else None
-    return {"source": name, "phase": data["phase"], "z_mm": data["position_mm"]["Z"],
-            "detected": plan.detected(strength, noise),
-            "peak_cm-1": line["peak_cm_1"] if line else None,
-            "snr": line["snr"] if line else None,
-            "contrast_counts": strength, "noise_counts": noise,
-            "focus_mode": plan.focus_mode, "score_to_noise": strength / noise}
+def focus_trace_row(name, data):
+    metrics = data["focus_metrics"]
+    repeat = data.get("confirmation", {})
+    return dict(source=name, phase=data["phase"], z_mm=data["position_mm"]["Z"],
+                focus_mode=data["focus_mode"], algorithm=focus.VERSION, **metrics,
+                repeat_similarity=repeat.get("similarity"),
+                repeat_amplitude_ratio=repeat.get("amplitude_ratio"),
+                repeatability=repeat.get("repeatability"),
+                confirmed_score=repeat.get("confirmed_score"))
 
 
 class DemoStage:
@@ -180,25 +154,15 @@ class DemoSensor(DemoStage):
             math.exp(-((w-1002)/6)**2) + .8*math.exp(-((w-1580)/8)**2))) for w in AXIS]
 
 
-class SiliconDemoSensor(DemoSensor):
-    """Synthetic line plus a stronger off-target peak with a different focus."""
-    def capture(self, *, dark):
-        x, y, z = (self.stage.pos[a] for a in AXES)
-        target = 6.372 if getattr(self,"from_zero",False) else 4.02 + .16*(x-6) - .10*(y-8)
-        si = 0 if dark else 1550*math.exp(-((z-target)/.038)**2)
-        if getattr(self,"from_zero",False) and not dark:
-            # A weaker early silicon response tests whether search stops too soon.
-            si += 390*math.exp(-((z-1.625)/.05)**2)
-        other = 0 if dark else 3500*math.exp(-((z-3.96)/.03)**2)
-        return [3800 + self.rng.randint(-10,10) + round(
-            si*math.exp(-.5*((x-silicon.REFERENCE)/4.25)**2) +
-            other*math.exp(-.5*((x-1002)/5)**2)) for x in AXIS]
-
-
 def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoint=None,
-            reviewed_home=None):
+            reviewed_home=None, profile=None):
     """Only trusted local code supplies a Plan. No client-selected paths/devices."""
     plan.validate()
+    if profile and profile["serial"] != ID[1]:
+        raise ValueError("The calibration is for a different spectrometer.")
+    # One immutable spectral scale for the entire run, independent of the
+    # instrument's mechanical Z coordinates and of the display settings.
+    axis = calibration.apply_axis(AXIS, profile)
     folder.mkdir(parents=True, exist_ok=False)
     started = timestamp()
     focus_count = point_count = 0
@@ -251,7 +215,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         wait(.015 if simulated else .15)
         read_position()
 
-    def shot(phase):
+    def shot(phase, *, comparison=None):
         nonlocal focus_count,point_count,operation
         wait()
         position = read_position()
@@ -264,24 +228,28 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             report(message="First LOW frame received. SDK enable readback 1, then 0 after capture. Laser OFF readback verified.")
         if max(raw) >= sensor.info["saturation"]:
             raise RuntimeError("Spectrum saturated. Scan stopped.")
-        line = None
-        if plan.focus_mode == "silicon":
-            line = silicon.analyze(AXIS, raw, dark, sensor.info["saturation"])
-            noise = line["noise_counts"] or 1.
-            # Recover local median peak contrast in counts. SNR alone rewards
-            # frames with a low noise estimate rather than a strong Si line.
-            strength = line["snr"]*noise if line["detected"] else 0.
-        else:
-            strength, noise = score(raw, dark)
-        data = dict(utc=timestamp(), phase=phase, simulated=simulated, position_mm=position, score=strength,
-                    noise=noise, counts=raw, xy_index=point_count+1, focus_mode=plan.focus_mode)
-        if line is not None:
-            data["silicon"] = line
+        operation = f"Evaluate {phase} spectrum at Z {position['Z']:.5f} mm"
+        # Use exactly the same detector pixels and score as before calibration.
+        # A constant shift changes band labels, never the focus decision.
+        measured = focus.measure(AXIS, raw, dark)
+        offset = axis[0] - AXIS[0]
+        metrics = measured.summary()
+        if metrics["strongest_cm_1"] is not None:
+            metrics["strongest_cm_1"] += offset
+        data = dict(utc=timestamp(), session_id=folder.name, phase=phase, simulated=simulated, position_mm=position,
+                    score=measured.score, noise=measured.noise, counts=raw, xy_index=point_count+1,
+                    focus_mode=focus.MODE, algorithm=focus.VERSION, focus_metrics=metrics,
+                    shift_offset_cm_1=offset,
+                    peaks=[dict(asdict(peak), shift=peak.shift+offset) for peak in measured.peaks])
         if not simulated:
             data["laser_steps"] = sensor.last_steps
         if phase == "point":
-            if strength < 6*noise or strength < best_score*.60:
-                raise RuntimeError("Repeat signal too weak to confirm focus.")
+            coarse_peak, fine_peak = comparison
+            check = focus.confirmation(coarse_peak, fine_peak, measured)
+            data["confirmation"] = check
+            if not check["confirmed"]:
+                save(folder/"rejected_repeat.json", data)
+                raise RuntimeError("Focus unconfirmed. Repeat signal is weak or the spectral features changed.")
             point_count += 1
             name = f"point_{point_count:04d}.json"
         else:
@@ -289,12 +257,14 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             name = f"focus_{focus_count:04d}.json"
         save(folder/name, data)
         if zero:
-            trace.append(focus_trace_row(plan, name, data))
-        suffix = ("  ·  " + line["summary"]) if line is not None and phase == "point" else ""
-        report(message=f"XY {data['xy_index']}/{plan.nx*plan.ny}  ·  {phase}  ·  Z {position['Z']:.5f} mm  ·  {strength:.0f}{suffix}",
-               point=point_count, frame=data)
+            trace.append(focus_trace_row(name, data))
+        evidence = (f"Score {measured.score:.1f}  ·  SNR {measured.snr:.1f}"
+                    if measured.peaks else "No supported peak")
+        report(message=f"XY {data['xy_index']}/{plan.nx*plan.ny}  ·  {phase}  ·  Z {position['Z']:.5f} mm"
+                       f"  ·  {evidence}",
+               point=point_count, frame=dict(data, shift_cm_1=axis, dark_counts=dark, calibration=profile))
         wait()
-        return position["Z"],strength,noise
+        return position["Z"], measured
 
     try:
         wait()
@@ -302,9 +272,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             raise RuntimeError("A local Z Home review is required before live autofocus.")
         if simulated:
             stage = DemoStage(plan)
-            sensor = (SiliconDemoSensor if plan.focus_mode == "silicon" else DemoSensor)(stage)
-            if zero:
-                sensor.from_zero = True
+            sensor = DemoSensor(stage)
         elif hardware is not None:
             stage, sensor = hardware
         else:
@@ -343,23 +311,24 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             read_position(initial)
             if max(dark) >= sensor.info["saturation"]:
                 raise RuntimeError("Dark frame saturated. Acquisition stopped.")
-            save(folder/"dark.json", dict(utc=timestamp(), counts=dark, instrument=sensor.info,
-                                          shift_cm_1=AXIS, simulated=simulated))
+            save(folder/"dark.json", dict(utc=timestamp(), session_id=folder.name, counts=dark, instrument=sensor.info,
+                                          shift_cm_1=axis, calibration=profile, simulated=simulated))
             if not simulated:
                 report(message="Dark frame saved. Laser OFF readback confirmed before the first sample.")
             for x,y in plan.grid():
                 wait()
                 if zero:
-                    search_result = zero_focus.search(plan, move, shot, choose, report)
-                    best_score = max(search_result["coarse_peak"], search_result["fine_peak"])
-                    confirmed, repeat, _ = shot("point")
-                    search_result.update(confirmed_z_mm=confirmed, repeat_score=repeat,
-                                         repeat_peak_cm_1=trace[-1]["peak_cm-1"], repeat_snr=trace[-1]["snr"],
-                                         repeat_score_to_noise=trace[-1]["score_to_noise"])
+                    search_result, coarse_peak, fine_peak = zero_focus.search(plan, move, shot, report)
+                    confirmed, repeat = shot("point", comparison=(coarse_peak, fine_peak))
+                    search_result.update(confirmed_z_mm=confirmed, repeat_score=repeat.score,
+                                         repeat_peak_cm_1=trace[-1]["strongest_cm_1"], repeat_snr=repeat.snr,
+                                         repeatability=trace[-1]["repeatability"],
+                                         confirmed_score=trace[-1]["confirmed_score"])
                     move("Z", 0.)
                     returned = read_position()["Z"]
                     search_result["returned_z_mm"] = returned
-                    report(message=f"{plan.focus_mode.capitalize()} focus confirmed at Z {confirmed:.5f} mm. "
+                    report(message=f"Focus confirmed at Z {confirmed:.5f} mm "
+                                   f"(score {search_result['confirmed_score']:.1f}/100). "
                                    f"Returned to Z {returned:.5f} mm. X and Y fixed.")
                     continue
                 if (x,y) != (wanted["X"],wanted["Y"]):
@@ -372,9 +341,12 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                     for i in range(-2,3):
                         move("Z",center+i*step)
                         samples.append(shot(phase))
-                    if plan.focus_mode == "silicon" and not any(v for _,v,_ in samples):
-                        raise RuntimeError(f"No resolved silicon line in the {phase} scan. No focus selected.")
-                    center,best_score = choose(samples,phase=="coarse")
+                    index = focus.choose(samples, coarse=phase=="coarse")
+                    center, selected = samples[index]
+                    if phase == "coarse":
+                        coarse_peak = selected
+                    else:
+                        focus.check_refinement(coarse_peak, selected)
                     # Real readback can be slightly off target. Keep the next sweep
                     # within the bounds of the original approved search interval.
                     if phase == "coarse":
@@ -382,7 +354,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                     elif abs(center-plan.origin["Z"]) >= plan.radius-.0011:
                         raise RuntimeError("Fine focus peak at search limit. Check the start position.")
                 move("Z",center)
-                shot("point")
+                shot("point", comparison=(coarse_peak, selected))
                 move("Z",plan.clearance)
                 report(message=f"Focus confirmed at Z {center:.5f} mm. Returned to clearance Z {plan.clearance:.5f} mm.")
         wait()
@@ -402,17 +374,18 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                 wait()
                 data = json.loads((folder/f"point_{i:04d}.json").read_text(encoding="utf-8"))
                 pos = [data["position_mm"][a] for a in AXES]
-                out.writerows([i,*pos,w,v,v-d] for w,v,d in zip(AXIS,data["counts"],dark))
+                out.writerows([i,*pos,w,v,v-d] for w,v,d in zip(axis,data["counts"],dark))
             fp.flush()
             os.fsync(fp.fileno())
         wait()
         save(folder/"completion.json", dict(status="COMPLETED", session_id=folder.name,
              started_utc=started, finished_utc=timestamp(), simulated=simulated,
-             point_count=point_count, focus_count=focus_count, plan=asdict(plan),
+             point_count=point_count, focus_count=focus_count, plan=asdict(plan), focus_algorithm=focus.VERSION,
              hardware=sensor.info, motor_serials=SERIALS if not simulated else {},
              actuator_profile={} if simulated else dict(model=ACTUATOR_MODEL,expected_serials=ACTUATOR_SERIALS,
                  scale_source="Thorlabs APT issue 44.1 p. 36 (Z8xx nominal actuator travel)"),
-             counts_per_mm=COUNTS_PER_MM, axis_source="legacy main.cpp", laser="SIM" if simulated else "LOW",
+             counts_per_mm=COUNTS_PER_MM, axis_source="C15471 785 nm table" + (" + silicon correction" if profile else ""),
+             calibration=profile, laser="SIM" if simulated else "LOW",
              **({"home_z": home} if home else {}),
              **({"zero_search":search_result} if zero else {})))
         return search_result

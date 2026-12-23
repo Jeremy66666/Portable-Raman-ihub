@@ -12,6 +12,8 @@ import subprocess
 from threading import Thread
 import time
 
+from .devices import SPECTROMETER
+
 
 _HOST = """
 $ErrorActionPreference = 'Stop'
@@ -21,8 +23,19 @@ $dll = $env:RAMAN_SDK_PATH
 Add-Type -Path $env:RAMAN_BRIDGE_PATH -ReferencedAssemblies $dll,System.dll,System.Web.Extensions.dll,System.Windows.Forms.dll
 [Hamamatsu]::Run($env:RAMAN_MODE)
 """
-_SOURCE = Path(__file__).resolve().with_name("Hamamatsu.cs")
+_SOURCE = Path(__file__).resolve().with_name("HamamatsuManual.cs")
 _UNKNOWN = "Laser OFF is unconfirmed. Check the laser and interlocks immediately under the lab procedure."
+
+
+def validate_integration(ms):
+    """RamanSpectrumViewer §5-3. Accept only whole milliseconds."""
+    if isinstance(ms, str):
+        ms = ms.strip()
+        if ms.isascii() and ms.isdecimal() and len(ms) <= 5:
+            ms = int(ms)
+    if type(ms) is not int or not 100 <= ms <= 10000:
+        raise ValueError("Integration time must be a whole number from 100 to 10000 ms.")
+    return ms
 
 
 class Power(Enum):
@@ -33,7 +46,7 @@ class Power(Enum):
 
     @property
     def label(self):
-        return f"{self.name.title()} {self.value[1]} mW"
+        return "Medium" if self is Power.MIDDLE else self.name.title()
 
     @property
     def metadata(self):
@@ -42,8 +55,21 @@ class Power(Enum):
     @classmethod
     def require(cls, power):
         if not isinstance(power, cls):
-            raise ValueError("Select Low, Middle or High for one stationary check.")
+            raise ValueError("Select Low, Medium or High.")
         return power
+
+
+def clean_manual_off(steps, power):
+    """Require an uninterrupted OFF sequence in addition to a successful SDK reply."""
+    events = [s.partition(" ms ")[2] for s in steps]
+    if (events.count("OFF command accepted") != 1 or
+            any(e.startswith("ERROR") for e in events)):
+        return False
+    tail = events[events.index("OFF command accepted")+1:]
+    reads = [e for e in tail if e.startswith("getLDPowerEnable=")]
+    return (len(reads) >= 2 and all(e == "getLDPowerEnable=0" for e in reads)
+            and (power is Power.LOW or
+                 ("getLDPower=1" in tail and tail[-1] == "LOW restored while disabled")))
 
 
 class _StoppedWithLaserOff(RuntimeError):
@@ -59,7 +85,7 @@ class _Bridge:
         self._proc = subprocess.Popen(
             [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _HOST],
             env=dict(os.environ, RAMAN_SDK_PATH=str(dll), RAMAN_BRIDGE_PATH=str(_SOURCE),
-                     RAMAN_MODE=mode),
+                     RAMAN_MODE=mode, RAMAN_SENSOR_SERIAL=SPECTROMETER),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -103,7 +129,10 @@ class _Bridge:
                 diagnostics.append(line)
                 continue
             message = json.loads(line[6:])
-            self.steps = message.get("steps") or []
+            if "steps" in message:
+                self.steps = message.get("steps") or []
+            elif message.get("manual_on") is True:
+                self.steps = ["Live SDK heartbeat. Shutdown not yet confirmed."]
             if "error" in message:
                 if message.get("laser_off") is True:
                     if message["error"] == "Capture cancelled":
@@ -122,15 +151,15 @@ class _Bridge:
         self.stop()
         raise TimeoutError("The Hamamatsu SDK timed out.")
 
-    def request(self, command, cancel):
+    def request(self, command, cancel, *, timeout=15):
         self.steps = []
         if cancel():
             raise InterruptedError("Acquisition stopped.")
         self._proc.stdin.write(command)
         self._proc.stdin.flush()
-        return self.receive(cancel)
+        return self.receive(cancel, timeout=timeout)
 
-    def manual(self, power, cancel, guard, enabled):
+    def stream(self, power, cancel, guard, enabled, frames, info):
         """Keep the same child and USB handle until the final OFF report.
 
         Closing stdin is the stop signal, even during SDK startup. Continue
@@ -140,20 +169,43 @@ class _Bridge:
         guard()
         if cancel():
             raise InterruptedError("Stopped before manual enable.")
-        self._proc.stdin.write(("MANUAL_" + power.name + "\n").encode("ascii"))
+        dark = power is None
+        command = "PREVIEW_DARK" if dark else "MANUAL_" + Power.require(power).name
+        self._proc.stdin.write((command + "\n").encode("ascii"))
         self._proc.stdin.flush()
         acknowledged = False
+        pending = None
         failure = None
         due = None
 
+        def fail(exc):
+            nonlocal failure
+            # Signal OFF before recording diagnostics. A later SDK exception
+            # may bypass the normal return path, so keep the cause separately.
+            self.stop()
+            if failure is None:
+                failure = exc
+                if not dark:
+                    frames.note_stop("supervision", exc)
+
         def supervise():
-            nonlocal due, failure
+            nonlocal due, pending
             if self._proc.stdin.closed:
                 return
             if cancel():
                 self.stop()
                 return
-            if due is None or time.monotonic() < due:
+            if due is None:
+                # Poll position while an SDK reply is in flight, including
+                # startup. KEEP or FRAME here would be an early command.
+                try:
+                    guard()
+                    if cancel():
+                        self.stop()
+                except Exception as exc:
+                    fail(exc)
+                return
+            if time.monotonic() < due:
                 return
             due = None
             try:
@@ -161,30 +213,67 @@ class _Bridge:
                 if cancel():
                     self.stop()
                     return
-                self._proc.stdin.write(b"KEEP\n")
+                reply = b"KEEP\n"
+                if pending is None:
+                    pending = frames.request()
+                    if pending is not None:
+                        reply = b"FRAME\n"
+                if cancel():
+                    self.stop()
+                    return
+                self._proc.stdin.write(reply)
                 self._proc.stdin.flush()
             except Exception as exc:
-                failure = exc
-                self.stop()
+                fail(exc)
 
         while True:
             message = self.receive(timeout=2.5, supervise=supervise, manual_stop=cancel)
-            if message.get("manual_on") is not True:
-                if message.get("laser_off") is not True:
+            if message.get("dark_preview" if dark else "manual_on") is not True:
+                if message.get("laser_off") is not True or (
+                        dark and message.get("dark_preview_done") is not True):
                     raise RuntimeError("Manual shutdown was not acknowledged.")
+                if not dark and not clean_manual_off(message.get("steps") or [], power):
+                    raise RuntimeError("Incomplete manual shutdown verification.")
                 if failure is not None:
-                    raise _StoppedWithLaserOff(f"{failure}. Final SDK readback OFF.") from failure
+                    raise _StoppedWithLaserOff(f"{str(failure).rstrip('.')}. Final SDK readback OFF.") from failure
                 if not acknowledged or not cancel():
                     raise _StoppedWithLaserOff("Manual session ended unexpectedly. Final SDK readback OFF.")
                 return message
             if (type(message.get("power_code")) is not int
-                    or message["power_code"] != power.value[0] or due is not None):
-                raise RuntimeError("Invalid manual power acknowledgement.")
+                    or message["power_code"] != (0 if dark else power.value[0])
+                    or message.get("manual_on") is not (not dark)
+                    or message.get("dark_preview") is not dark or due is not None):
+                raise RuntimeError("Invalid detector session acknowledgement.")
+            pixels = message.get("frame")
+            if message.get("capturing") is not (pending is not None and pixels is None):
+                raise RuntimeError("Unexpected detector capture state.")
+            if pixels is not None:
+                if (pending is None or not isinstance(pixels, list) or len(pixels) != 2048
+                        or any(type(p) is not int or not 0 <= p <= info["saturation"] for p in pixels)):
+                    raise RuntimeError("Invalid live detector frame.")
+                if failure is None and not cancel():
+                    try:
+                        guard()
+                        if not cancel():
+                            frames.receive(pending, pixels, info)
+                    except Exception as exc:
+                        fail(exc)
+                pending = None
             if not acknowledged:
                 acknowledged = True
-                if not cancel():
-                    enabled()
-            due = time.monotonic() + .15
+                if failure is None and not self._proc.stdin.closed and not cancel():
+                    try:
+                        # The approval's encoder snapshot remains binding
+                        # until this check succeeds. Never publish ON first.
+                        guard()
+                        if not cancel():
+                            enabled()
+                        else:
+                            self.stop()
+                    except Exception as exc:
+                        fail(exc)
+            # Shorter supervision interval for externally adjusted axes.
+            due = time.monotonic() + (.045 if getattr(frames, "wheel", None) else .15)
 
     def close(self, failed=False):
         self.stop()
@@ -244,7 +333,10 @@ class Spectrometer:
             try:
                 bridge.close(failed=True)
             except Exception as close_error:
-                raise RuntimeError(f"{error}. Shutdown failed. {close_error}. {_UNKNOWN}") from error
+                detail = f"{str(error).rstrip('.')}. Shutdown failed. {close_error}"
+                if _UNKNOWN not in detail:
+                    detail = f"{detail.rstrip('.')}. {_UNKNOWN}"
+                raise RuntimeError(detail) from error
             raise
         self._bridge = bridge
         return self
@@ -252,6 +344,11 @@ class Spectrometer:
     def verify_off(self):
         """Read the LD enable bit without setting power or taking a frame."""
         self._request(b"VERIFY_OFF\n")
+
+    def configure_integration(self, ms):
+        """Configure a manual or dark session while disabled. Verify both SDK values."""
+        ms = validate_integration(ms)
+        self._request(f"INTEGRATION_MS {ms}\n".encode("ascii"), integration=ms)
 
     def stationary_once(self, power, *, spectrum):
         """Single-use local operation. The SDK adapter closes after this request."""
@@ -261,22 +358,39 @@ class Spectrometer:
         command = ("SHOT_" if spectrum else "CHECK_") + power.name + "\n"
         return self._request(command.encode("ascii"), power)
 
-    def manual_laser(self, power, guard, enabled):
+    def preview_dark(self, guard, frames):
+        """Exercise detector readout without sending any laser setter."""
+        return self._request(None, manual=(guard, lambda: None, frames, self.info))
+
+    def manual_laser(self, power, guard, enabled, frames):
         """The local controller owns the only manual session and its OFF signal."""
         Power.require(power)
-        return self._request(None, power, manual=(guard, enabled))
+        return self._request(None, power, manual=(guard, enabled, frames, self.info))
 
-    def _request(self, command, power=None, *, manual=None):
+    def _request(self, command, power=None, *, manual=None, integration=None):
         if self._bridge is None:
             raise RuntimeError("The Hamamatsu spectrometer is not connected.")
         bridge = self._bridge
         try:
-            if manual is None:
+            if command == b"DARK\n":
+                # Only standalone dark frames block here. Live acquisition
+                # keeps its independent short heartbeat even at 10 seconds.
+                extra = max(0, self.info.get("exposure_us", 100000) - 100000) / 1000000
+                message = bridge.request(command, self.cancel, timeout=15 + extra)
+            elif manual is None:
                 message = bridge.request(command, self.cancel)
             else:
-                message = bridge.manual(power, self.cancel, *manual)
+                message = bridge.stream(power, self.cancel, *manual)
             if message.get("laser_off") is not True:
                 raise RuntimeError("Unexpected laser state")
+            if integration is not None:
+                times = dict(exposure_us=integration * 1000, cycle_us=(integration + 100) * 1000)
+                if any(type(message.get(k)) is not int or message[k] != v for k, v in times.items()):
+                    raise _StoppedWithLaserOff("Integration or cycle not verified. Final SDK readback OFF.")
+                self.info.update(times)
+                return
+            if manual is not None and power is None and message.get("dark_preview_done") is True:
+                return
             if command == b"VERIFY_OFF\n":
                 return
             if power is not None:
@@ -298,7 +412,10 @@ class Spectrometer:
             try:
                 bridge.close(failed=True)
             except Exception as close_error:
-                raise RuntimeError(f"{error}. Shutdown failed. {close_error}. {_UNKNOWN}") from error
+                detail = f"{str(error).rstrip('.')}. Shutdown failed. {close_error}"
+                if _UNKNOWN not in detail:
+                    detail = f"{detail.rstrip('.')}. {_UNKNOWN}"
+                raise RuntimeError(detail) from error
             if isinstance(error, Exception) and not isinstance(error, (InterruptedError, _StoppedWithLaserOff)):
                 raise RuntimeError(f"{str(error).rstrip('.')}. {_UNKNOWN}") from error
             raise

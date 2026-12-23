@@ -1,9 +1,10 @@
 """Only isolated Win32 events are real. Never launch the UI or contact an instrument."""
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from raman import desktop
 import start_portable as launcher
@@ -36,17 +37,28 @@ class DesktopTests(unittest.TestCase):
 
 class LauncherTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(launcher, "report"))
+        self.report = self.enterContext(patch.object(launcher, "report"))
         self.services = self.enterContext(patch.object(launcher, "ensure_services"))
+        self.viewer = self.enterContext(patch.object(launcher, "viewer_running", return_value=False))
+        self.session = self.enterContext(patch.object(launcher, "local_session"))
+        self.hub = self.session.return_value.__enter__.return_value
+        self.subscribe = self.enterContext(patch.object(launcher, "ensure_subscription"))
+        self.wait_online = self.enterContext(patch.object(launcher, "wait_online"))
         self.spawn = self.enterContext(patch.object(launcher, "background"))
         self.browse = self.enterContext(patch.object(os, "startfile"))
         self.globus = self.enterContext(patch.object(launcher, "globus_running", return_value=True))
         self.active = self.enterContext(patch.object(launcher, "running", return_value=True))
         self.lock = self.enterContext(patch.object(launcher, "unique"))
         self.lock.return_value.__enter__.return_value = True
-        self.signal = self.enterContext(patch.object(launcher, "Signal"))
-        self.channel = self.signal.return_value.__enter__.return_value
-        self.channel.wait.return_value = True
+        self.online, self.restore, self.request, self.ack, self.done, self.ok = (
+            Mock(spec_set=desktop.Signal) for _ in range(6))
+        for event in (self.online, self.ack, self.done, self.ok):
+            event.wait.return_value = True
+        signals = {desktop.ONLINE: self.online, desktop.RESTORE: self.restore}
+        self.enterContext(patch.object(launcher, "Signal", side_effect=lambda name, **kw:
+                                       nullcontext(signals[name])))
+        self.enterContext(patch.object(launcher, "usb_signals", return_value=nullcontext(
+            (self.request, self.ack, self.done, self.ok))))
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(launcher, "LOG", Path(folder)/"test.log"))
 
@@ -54,28 +66,39 @@ class LauncherTests(unittest.TestCase):
         launcher.launch()
         self.browse.assert_called_once_with(desktop.PROJECT)
         self.services.assert_called_once()
-        self.channel.set.assert_called_once_with()
+        self.subscribe.assert_called_once_with(self.hub, self.report)
+        self.wait_online.assert_called_once_with(self.hub, self.report, started=None)
+        self.restore.set.assert_called_once_with()
+        self.assertEqual(self.request.set.call_args_list, [call(False), call(), call(False)])
+        self.ack.wait.assert_called_once()
+        self.done.wait.assert_called_once()
+        self.ok.wait.assert_called_once()
         self.spawn.assert_not_called()
 
     def test_start_without_browser(self):
-        self.active.return_value = False
-        launcher.launch(browser=False)
+        self.active.side_effect = [False, True]
+        with patch.object(launcher.time, "time", return_value=1234):
+            launcher.launch(browser=False)
         self.browse.assert_not_called()
         self.spawn.assert_called_once()
         self.assertEqual(self.spawn.call_args.args[0],
-                         [launcher.APP, "-E", "-s", "-B", "-X", "utf8", launcher.ROOT / "station.py"])
+                         [launcher.APP, "-E", "-s", "-B", "-X", "utf8", launcher.ROOT / "station.py",
+                          "--launcher-check"])
+        self.wait_online.assert_called_once_with(self.hub, self.report, started=1234)
 
     def test_duplicate_click_during_startup(self):
         self.lock.return_value.__enter__.return_value = False
-        launcher.launch()
+        with self.assertRaisesRegex(RuntimeError, "already in progress"):
+            launcher.launch()
         self.services.assert_not_called()
+        self.session.assert_not_called()
         self.spawn.assert_not_called()
         self.browse.assert_not_called()
 
     def test_globus_unavailable_keeps_local_operation(self):
         self.globus.side_effect = OSError("No process information")
         launcher.launch()
-        self.channel.wait.assert_called_once()
+        self.assertEqual(self.online.wait.call_args_list, [call(300), call()])
         self.browse.assert_called_once()
 
     def test_missing_globus_process_starts_in_background(self):
@@ -85,7 +108,7 @@ class LauncherTests(unittest.TestCase):
         self.spawn.assert_called_once_with([launcher.GLOBUS, "/bg"])
 
     def test_controller_failure_blocks_success(self):
-        self.channel.wait.return_value = False
+        self.online.wait.return_value = False
         self.active.return_value = False
         self.spawn.return_value.poll.return_value = 1
         with self.assertRaisesRegex(RuntimeError, "closed during startup"):
@@ -93,11 +116,29 @@ class LauncherTests(unittest.TestCase):
         self.browse.assert_not_called()
 
     def test_broker_timeout_is_not_reported_as_ready(self):
-        self.channel.wait.return_value = False
+        self.online.wait.return_value = False
         with patch.object(launcher.time, "monotonic", side_effect=[0, 60]):
             with self.assertRaisesRegex(RuntimeError, "not connected"):
                 launcher.launch()
         self.browse.assert_not_called()
+
+    def test_usb_failure_clears_request_without_opening_browser(self):
+        self.ok.wait.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "USB readiness not confirmed"):
+            launcher.launch()
+        self.assertEqual(self.request.set.call_args_list, [call(False), call(), call(False)])
+        self.wait_online.assert_not_called()
+        self.browse.assert_not_called()
+
+    def test_maintenance_never_requests_usb(self):
+        self.active.side_effect = [False, True]
+        launcher.launch(maintenance=True)
+        self.assertEqual(self.spawn.call_args.args[0][-1], "--wait-for-usb")
+        self.viewer.assert_not_called()
+        self.globus.assert_not_called()
+        self.browse.assert_not_called()
+        for event in (self.request, self.ack, self.done, self.ok):
+            self.assertEqual(event.mock_calls, [])
 
     def test_bad_service_health_stops_launch(self):
         self.services.side_effect = RuntimeError("Check Docker Desktop.")

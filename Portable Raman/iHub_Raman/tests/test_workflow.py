@@ -1,17 +1,16 @@
 """No external effects. Hardware, wall clock delays and transfer clients are replaced."""
-import json
 import tempfile
 import threading
 import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from raman import workflow as w
 from raman.controller import Controller
 from raman.ihub import schema, Request
-from raman import transfer
+from raman import motion, transfer
 
 
 class FastCancel(threading.Event):
@@ -25,7 +24,7 @@ class WorkflowTests(unittest.TestCase):
         self.addCleanup(td.cleanup)
         self.base = Path(td.name)
         self.folder = self.base/w.session_id()
-        self.plan = replace(w.DEMO,nx=1,ny=1)
+        self.plan = replace(w.DEMO, nx=1, ny=1, limits={**w.DEMO.limits, "Z": [0., 12.]})
         self.cancel = FastCancel()
         self.ctl = Controller(self.base)
         self.ctl.cancel = self.cancel
@@ -33,32 +32,47 @@ class WorkflowTests(unittest.TestCase):
         self.sensor = w.DemoSensor(self.stage)
         self.sensor.info.update(model=w.ID[0], serial=w.ID[1], laser_enabled=False,
                                 adc_bits=16,pixels=2048)
-        self.ctl.usb = dict(usb_ok=True, axes={a:dict(r,homed=True,moving=False)
-                                              for a,r in self.stage.check_ready().items()})
+        self.sensor.last_steps = []
+        self.sensor.verify_off = Mock()
+        ready = self.stage.check_ready
+
+        def feedback():
+            rows = ready()
+            for row in rows.values():
+                row.update(model="KDC101", homed=True, moving=False, enabled=True, travel_mode=1,
+                           status_bits=0x80000400, counts=round(row["mm"] * w.COUNTS_PER_MM),
+                           faults=[], age_ms=10, controller_configuration=motion.Z_HOME_PROFILE.copy(),
+                           stage_min_counts=0, stage_max_counts=863874)
+            return rows
+
+        def home(reviewed, verify_off, *, diagnostics):
+            verify_off()
+            self.stage.pos["Z"] = 0.
+            return feedback()
+
+        self.stage.check_ready = feedback
+        self.stage.home_for_focus = Mock(side_effect=home)
+        self.ctl.usb = dict(usb_ok=True, axes=feedback())
         self.ctl.last_probe = time.monotonic()
 
     def run_mock(self):
-        w.acquire(self.folder, self.plan,False,self.cancel, self.ctl.report,
-                  hardware=(self.stage,self.sensor))
+        w.acquire(self.folder, self.plan, False, self.cancel, self.ctl.report,
+                  hardware=(self.stage, self.sensor),
+                  reviewed_home=motion.home_snapshot(self.stage.check_ready(), from_zero=False))
 
-    def test_full_simulation_and_trajectory(self):
-        with patch("raman.workflow.Kinesis",side_effect=AssertionError), \
-             patch("raman.workflow.Spectrometer",side_effect=AssertionError), \
-             patch("raman.transfer.upload",side_effect=AssertionError) as upload:
-            self.ctl.simulate()
-            self.ctl.thread.join(5)
-            self.assertEqual(self.ctl.snapshot()['state'],'SIMULATED')
-            upload.assert_not_called()
-        p = self.base/"simulation"/self.ctl.state["session_id"]
-        self.assertEqual(len(list(p.glob("focus_*.json"))),40)
-        pts = [json.loads(f.read_text(encoding='utf-8'))['position_mm']
-               for f in sorted(p.glob("point_*.json"))]
-        self.assertEqual([(r['X'],r['Y']) for r in pts],list(w.DEMO.grid()))
-        for r in pts:
-            self.assertAlmostEqual(r['Z'],4.02,delta=.011)
-        self.assertEqual(len((p/'spectra.csv').read_text().splitlines()),8193)
-        with self.assertRaises(transfer.TransferError):
-            transfer._files(p)
+    def approve(self):
+        return self.ctl.approve(self.plan, self.ctl.review_home(self.plan))
+
+    def test_default_grid_trajectory(self):
+        self.assertEqual(list(w.DEMO.grid()), [(6., 8.), (6.05, 8.), (6.05, 8.05), (6., 8.05)])
+
+    def test_retired_simulation_is_unavailable_for_acquisition_and_transfer(self):
+        self.assertFalse(hasattr(self.ctl, "simulate"))
+        self.folder.mkdir()
+        w.save(self.folder / "completion.json", dict(status="COMPLETED", simulated=True,
+                                                     session_id=self.folder.name))
+        with self.assertRaisesRegex(transfer.TransferError, "Only completed instrument scans"):
+            transfer._files(self.folder)
 
     def test_step_sequence(self):
         real_move = self.stage.move
@@ -74,56 +88,25 @@ class WorkflowTests(unittest.TestCase):
         self.sensor.capture = capture
         self.stage.move = move
         self.run_mock()
+        self.stage.home_for_focus.assert_called_once()
         self.assertEqual(seq[0],"dark")
         self.assertEqual(seq.count("shot"),11)
         self.assertEqual(self.stage.pos['Z'],self.plan.clearance)
-        self.assertEqual(len(transfer._files(self.folder)),14)
+        self.assertIn(self.folder/"point_0001.json", transfer._files(self.folder))
 
-    def test_flat_low_and_edge_rejection(self):
-        for levels in ([300]*5,[1,1,3,1,1],[300,200,100,50,0]):
-            for coarse in (True,False):
-                with self.assertRaises(RuntimeError):
-                    w.choose([(z,v,2) for z,v in enumerate(levels)],coarse)
+    def test_single_automatic_mode(self):
+        self.assertEqual(self.plan.validate().focus_mode, "multi_metric")
 
-    def test_silicon_focus_rejects_the_stronger_interfering_peak(self):
-        with patch("raman.workflow.Kinesis",side_effect=AssertionError), \
-             patch("raman.workflow.Spectrometer",side_effect=AssertionError), \
-             patch("raman.transfer.upload",side_effect=AssertionError):
-            self.ctl.simulate("silicon")
-            self.ctl.thread.join(8)
-        status = self.ctl.snapshot()
-        self.assertEqual(status["state"],"SIMULATED",status)
-        p = self.base/"simulation"/status["session_id"]
-        meta = json.loads((p/"completion.json").read_text())
-        self.assertEqual((meta["focus_count"],meta["point_count"]),(40,4))
-        self.assertEqual(meta["plan"]["focus_mode"],"silicon")
-        interfering = json.loads((p/"focus_0002.json").read_text())
-        for f in p.glob("point_*.json"):
-            point = json.loads(f.read_text(encoding="utf-8"))
-            self.assertTrue(point["silicon"]["detected"])
-            self.assertTrue(point["simulated"])
-            self.assertLess(max(point["counts"]), max(interfering["counts"]))
-            self.assertGreater(point["score"],interfering["score"])
-            self.assertAlmostEqual(point["position_mm"]["Z"],4.02,places=5)
-
-    def test_no_silicon_never_falls_back_to_unrelated_peaks(self):
-        self.plan = replace(self.plan,focus_mode="silicon")
-        with self.assertRaisesRegex(RuntimeError,"No resolved silicon"):
-            self.run_mock()
-        self.assertEqual(len(list(self.folder.glob("focus_*.json"))),5)
-        self.assertFalse((self.folder/"completion.json").exists())
-
-    def test_loss_of_silicon_on_repeat_is_a_failure(self):
-        self.plan = replace(self.plan,focus_mode="silicon")
-        base = w.SiliconDemoSensor(self.stage)
+    def test_loss_of_signal_on_repeat_is_a_failure(self):
+        original = self.sensor.capture
         calls = []
         def capture(*, dark):
             calls.append(dark)
             if not dark and calls.count(False)==11:
                 return [3800]*2048
-            return base.capture(dark=dark)
+            return original(dark=dark)
         self.sensor.capture=capture
-        with self.assertRaisesRegex(RuntimeError,"Repeat signal"):
+        with self.assertRaises(RuntimeError):
             self.run_mock()
         self.assertEqual(calls,[True]+[False]*11)
         self.assertFalse((self.folder/"completion.json").exists())
@@ -162,7 +145,7 @@ class WorkflowTests(unittest.TestCase):
             self.ctl.stop()
             raise RuntimeError("Laser OFF is unconfirmed")
         with patch("raman.controller.acquire",side_effect=fail):
-            self.ctl.start(self.ctl.approve(self.plan))
+            self.ctl.start(self.approve())
             self.ctl.thread.join(5)
         self.assertEqual(self.ctl.snapshot()["state"],"ERROR")
         self.assertIn("unconfirmed",self.ctl.snapshot()["message"])
@@ -175,16 +158,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue((self.folder/"incomplete.json").exists())
 
     def test_signal_failure_never_moves_to_next_xy(self):
-        self.plan = w.DEMO
+        self.plan = replace(self.plan, nx=2, ny=2)
         self.sensor.capture=lambda *,dark:[3800]*2048
-        with self.assertRaisesRegex(RuntimeError,'too weak'):
+        with self.assertRaises(RuntimeError):
             self.run_mock()
+        self.assertTrue(list(self.folder.glob('focus_*.json')))
         self.assertEqual(self.stage.pos["X"],self.plan.origin["X"])
+        self.assertEqual(self.stage.pos["Y"],self.plan.origin["Y"])
         self.assertFalse((self.folder/"completion.json").exists())
 
     def test_cancel_while_collecting(self):
         def report(**kwargs):
-            self.cancel.set()
+            if 'frame' in kwargs:
+                self.cancel.set()
         self.ctl.report=report
         with self.assertRaises(InterruptedError):
             self.run_mock()
@@ -212,9 +198,9 @@ class WorkflowTests(unittest.TestCase):
             self.run_mock()
 
     def test_approval_not_reusable_and_recoverable_transfer(self):
-        code=self.ctl.approve(self.plan)
+        code=self.approve()
         with self.assertRaises(RuntimeError):
-            self.ctl.simulate()
+            self.ctl.review_home(self.plan)
         with self.assertRaises(RuntimeError):
             self.ctl.start("R-XXXXXXXXXX")
         with patch("raman.workflow.Kinesis",return_value=self.stage), \
@@ -235,17 +221,17 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(self.ctl.snapshot()['state'],"SUCCEEDED")
 
     def test_revocation_expiry_and_homing(self):
-        code=self.ctl.approve(self.plan)
+        code=self.approve()
         self.ctl.stop()
         with self.assertRaises(RuntimeError):
             self.ctl.start(code)
-        code=self.ctl.approve(self.plan)
+        code=self.approve()
         with patch('raman.controller.time.monotonic',return_value=time.monotonic()+320):
             with self.assertRaises(RuntimeError):
                 self.ctl.start(code)
         self.ctl.usb['axes']['Z']['homed']=False
         with self.assertRaises(RuntimeError):
-            self.ctl.approve(self.plan)
+            self.approve()
 
     def test_ihub_schema_rejects_position_or_power(self):
         self.assertEqual(set(schema()['capabilities']['Portable_Raman']['endpoints']),

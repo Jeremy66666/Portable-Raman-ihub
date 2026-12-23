@@ -101,7 +101,7 @@ def broker():
 
 
 def service(control):
-    config = IntersectServiceConfig(hierarchy=HIERARCHY,brokers=[broker()])
+    config = IntersectServiceConfig(hierarchy=HIERARCHY, brokers=[broker()], status_interval=60.0)
     return IntersectService([Raman(control)],config)
 
 

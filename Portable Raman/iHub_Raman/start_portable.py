@@ -8,7 +8,9 @@ import time
 
 import psutil
 
-from raman.desktop import LAUNCHER, ONLINE, PROJECT, RESTORE, Signal, running, unique
+from raman.desktop import LAUNCHER, ONLINE, PROJECT, RESTORE, Signal, running, unique, usb_signals
+from raman.diagnostics import viewer_running
+from raman.hub_health import ensure_subscription, local_session, wait_online
 from raman.start_services import ensure_services
 
 ROOT = Path(__file__).resolve().parent
@@ -47,9 +49,28 @@ def ensure_globus():
     return False
 
 
+def wait_for_viewer():
+    if not viewer_running():
+        return
+    report("Raman Spectrum Viewer is open. Verify shutdown at the instrument, then close "
+           "the Viewer. Waiting up to 45 seconds for USB access...")
+    deadline = time.monotonic() + 45
+    while viewer_running():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Raman Spectrum Viewer is still open. Close it before restarting.")
+        time.sleep(0.5)
+    time.sleep(1)
+
+
 def start_controller(*, wait_for_usb=False):
-    with Signal(ONLINE, manual=True) as online:
+    with Signal(ONLINE, manual=True) as online, usb_signals() as (request, ack, done, ok):
         child = None
+        started = None
+        if not wait_for_usb:
+            request.set(False)
+            ack.set(False)
+            done.set(False)
+            ok.set(False)
         if running():
             report("Using the existing Raman controller.")
             with Signal(RESTORE) as restore:
@@ -57,37 +78,62 @@ def start_controller(*, wait_for_usb=False):
         else:
             report("Opening the controller without USB access..." if wait_for_usb else
                    "Opening the Raman controller and checking USB status...")
-            flags = ["--wait-for-usb"] if wait_for_usb else []
+            flags = ["--wait-for-usb" if wait_for_usb else "--launcher-check"]
+            started = time.time()
+            online.set(False)
             with LOG.open("ab") as log:
                 child = background([APP, "-E", "-s", "-B", "-X", "utf8", ROOT / "station.py", *flags],
                                    stderr=log)
-        deadline = time.monotonic() + 50
-        while not online.wait(300):
-            if child is not None and child.poll() is not None:
-                raise RuntimeError(f"The controller closed during startup. Check {LOG}.")
-            if time.monotonic() >= deadline:
-                raise RuntimeError("The controller has not connected to the Portable Raman broker. "
-                                   "Check its status bar and the Docker services.")
-        report("Raman controller connected to its own broker.")
+        if not wait_for_usb:
+            report("Waiting for a fresh USB check from the controller...")
+            request.set()
+        try:
+            deadline = time.monotonic() + 50
+            while not online.wait(300):
+                if child is not None and child.poll() is not None:
+                    raise RuntimeError(f"The controller closed during startup. Check {LOG}.")
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("The controller has not connected to the Portable Raman broker. "
+                                       "Check its status bar and the Docker services.")
+            report("Raman controller connected to its own broker.")
+            if not wait_for_usb:
+                if not ack.wait(12000):
+                    raise RuntimeError("No response to this USB request. Check the controller window.")
+                deadline = time.monotonic() + 75
+                while not done.wait(300):
+                    if not running() or time.monotonic() >= deadline:
+                        raise RuntimeError("No USB result received. Check the local controller window.")
+                if not ok.wait():
+                    raise RuntimeError("USB readiness not confirmed. See the controller for device, "
+                                       "job or safety messages. Close any other instrument software.")
+                report("USB 4/4 verified. C15471 SDK readback OFF. X, Y and Z stationary.")
+            return started
+        finally:
+            if not wait_for_usb:
+                request.set(False)
 
 
 def launch(browser=True, *, maintenance=False):
     with unique(LAUNCHER) as first:
         if not first:
-            report("A Portable Raman start or stop is already in progress.")
-            return
+            raise RuntimeError("A Portable Raman start or stop is already in progress.")
         ensure_services(report)
-        if maintenance:
-            start_controller(wait_for_usb=True)
-            return
-        try:
-            ready = ensure_globus()
-        except (OSError, psutil.Error):
-            ready = False
-        report("Globus Connect Personal is running." if ready else
-               "Globus Connect Personal unavailable. Check it before uploading.")
-        start_controller()
-        if browser:
+        if not maintenance:
+            wait_for_viewer()
+            try:
+                ready = ensure_globus()
+            except (OSError, psutil.Error):
+                ready = False
+            report("Globus Connect Personal is running." if ready else
+                   "Globus Connect Personal unavailable. Check it before uploading.")
+        with local_session() as hub:
+            ensure_subscription(hub, report)
+            started = start_controller(wait_for_usb=maintenance)
+            wait_online(hub, report, started=started)
+        with Signal(ONLINE, manual=True) as online:
+            if not running() or not online.wait():
+                raise RuntimeError("The controller disconnected during startup. Check the station.")
+        if browser and not maintenance:
             report("Opening the portable_Raman project...")
             os.startfile(PROJECT)
 
@@ -99,9 +145,10 @@ def main():
     args = parser.parse_args()
     try:
         launch(browser=not args.no_browser, maintenance=args.maintenance)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, subprocess.SubprocessError, psutil.Error) as exc:
         report(f"Startup failed. {exc}")
-        report("For local use, open 02_Start_Raman_iHub.cmd in the controller folder.")
+        if not running():
+            report("For local use, open 02_Start_Raman_iHub.cmd in the controller folder.")
         return 1
     return 0
 

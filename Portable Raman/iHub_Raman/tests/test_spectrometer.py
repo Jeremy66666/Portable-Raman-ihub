@@ -26,6 +26,7 @@ _FAKE_HOST = """
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $source = [IO.File]::ReadAllText($env:RAMAN_BRIDGE_PATH) + $env:TEST_SDK
+$source = $source.Replace("PCL_C15471_", "PCL_FakeSdk_$PID")
 Add-Type -TypeDefinition $source -ReferencedAssemblies System.dll,System.Web.Extensions.dll
 [Hamamatsu]::Run($env:RAMAN_MODE)
 """

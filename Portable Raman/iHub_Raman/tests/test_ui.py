@@ -27,9 +27,9 @@ class InterfaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_plan(self.values,dict(self.rows,Z={"homed":False}),axis)
 
-    def test_selection_is_carried_into_scan(self):
-        for mode in ("silicon","broadband"):
-            self.assertEqual(parse_plan(dict(self.values,focus_mode=mode),self.rows).focus_mode,mode)
+    def test_grid_and_lines_use_the_same_automatic_focus_score(self):
+        for axis in (None,"X","Y"):
+            self.assertEqual(parse_plan(self.values,self.rows,axis).focus_mode,"multi_metric")
 
     def test_local_peak_summary(self):
         stage=DemoStage(DEMO)

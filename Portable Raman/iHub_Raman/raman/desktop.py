@@ -10,6 +10,10 @@ STATION = r"Local\PCL_Raman_" + SPECTROMETER
 LAUNCHER = STATION + "_Launcher"
 ONLINE = STATION + "_Online"
 RESTORE = STATION + "_Restore"
+USB_REQUEST = STATION + "_UsbRequest"
+USB_ACK = STATION + "_UsbReceived"
+USB_DONE = STATION + "_UsbDone"
+USB_OK = STATION + "_UsbOk"
 STOPPING = STATION + "_ShutdownLock"
 STOP_REQUEST = STATION + "_ShutdownRequest"
 STOP_BLOCKED = STATION + "_ShutdownBlocked"
@@ -33,6 +37,14 @@ def running(name=None):
         return False
     win.CloseHandle(handle)
     return True
+
+
+@contextmanager
+def usb_signals():
+    """One local diagnostic request per exclusive launcher. No remote USB commands."""
+    with (Signal(USB_REQUEST) as request, Signal(USB_ACK) as ack,
+          Signal(USB_DONE, manual=True) as done, Signal(USB_OK, manual=True) as ok):
+        yield request, ack, done, ok
 
 
 class Signal:

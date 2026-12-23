@@ -1,5 +1,4 @@
 """Windows desktop controller for the portable Raman station."""
-import json
 import os
 import sys
 import threading
@@ -9,20 +8,21 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from raman import appearance, ihub
+from raman import appearance, ihub, spectrum_ui
+from raman.spectrum_data import load_frame
 from raman.appearance import BASE, INK, MUTED, PAPER
 from raman.controller import Controller, MANUAL_LASER
+from raman.wheel import WheelReview, monitor_bounds
 from raman.manual import prepare
-from raman.motion import SERIALS, ACTUATOR_MODEL, COUNTS_PER_MM, active_limits, software_limits, home_snapshot
+from raman.motion import SERIALS, ACTUATOR_MODEL, COUNTS_PER_MM, active_limits, software_limits, home_snapshot, at_z_home
 from raman.plot import Chart, peaks
-from raman.spectrometer import Power
-from raman.workflow import AXIS, Plan
+from raman.spectrometer import Power, validate_integration
+from raman.workflow import Plan
 from raman.zero_focus import ZeroPlan
 from raman.desktop import (PROJECT, STATION, ONLINE, RESTORE, STOPPING, STOP_REQUEST,
-                           STOP_BLOCKED, STOP_COMPLETE, Signal, running, unique)
+                           STOP_BLOCKED, STOP_COMPLETE, Signal, running, unique, usb_signals, LAUNCHER)
 
 TITLE = "Laser + RamanAutofocus Controller"
-FOCUS_MODES = {"Broadband": "broadband", "Silicon (520.7 cm⁻¹)": "silicon"}
 CHECK_POWER = {power.label: power for power in Power}
 
 
@@ -32,6 +32,7 @@ class Toolbar(ttk.Frame):
         super().__init__(parent)
         self.groups=[]
         self.layout=None
+        self.wrap_last=None
         self.bind("<Configure>",self.wrap)
 
     def group(self):
@@ -45,15 +46,17 @@ class Toolbar(ttk.Frame):
         if self.layout==(span,widths):
             return
         self.layout=(span,widths)
-        row=col=used=0
-        # Geometry managed per group to keep selector/action pairs together.
-        for group,width in zip(self.groups,widths):
+        row=used=0
+        # On narrow screens keep Stop, Laser OFF and both acquisition buttons together.
+        items=list(zip(self.groups,widths))
+        if self.wrap_last and sum(widths)+9*(len(widths)-1)>span:
+            items.sort(key=lambda pair: pair[0] is self.wrap_last)
+        for group,width in items:
             if used and used+width>span:
                 row+=1
-                col=used=0
+                used=0
             group.place(x=used,y=row*33)
             used+=width+9
-            col+=1
         self.configure(height=(row+1)*33)
 
 
@@ -100,18 +103,17 @@ def parse_plan(values,rows,axis=None):
         if axis not in ("X","Y"):
             raise ValueError("Select either X or Y for a line scan.")
         args["ny" if axis=="X" else "nx"]=1
-    return Plan({a:r["mm"] for a,r in rows.items()},bounds,
-                focus_mode=values.get("focus_mode","broadband"),**args).validate()
+    return Plan({a:r["mm"] for a,r in rows.items()},bounds,**args).validate()
 
 
-def zero_plan(rows, maximum, step, first="0", *, focus_mode="broadband"):
+def zero_plan(rows, maximum, step, first="0"):
     home_snapshot(rows, from_zero=True)
     try:
         end,spacing,begin=float(maximum),float(step),float(first)
     except (ValueError,TypeError):
         raise ValueError("Enter a verified safe Z stop and coarse step in mm.") from None
     return ZeroPlan(dict(X=rows["X"]["mm"], Y=rows["Y"]["mm"], Z=0.),
-                    end,spacing,begin,focus_mode=focus_mode).validate()
+                    end,spacing,begin).validate()
 
 
 def travel_note(rows):
@@ -149,19 +151,21 @@ class StagePanel(ttk.Frame):
         self.positions={}
         self.last=None
         shortcuts=station.bar.group()
+        station.bar.wrap_last=shortcuts
         ttk.Label(shortcuts,text="REAL MOTION").pack(side="left",padx=(0,7))
         for axis in SERIALS:
-            button=station.button(shortcuts,"Home "+axis,lambda a=axis:self.request(a,"home"),
-                                  False)
+            # Only StagePanel.refresh owns Home button state. Generic toolbar
+            # updates must never reactivate Home while a move is running.
+            button=ttk.Button(shortcuts,text="Home "+axis,
+                              command=lambda a=axis:station.safe(lambda:self.request(a,"home")))
+            button.pack(side="left",padx=(0,3))
             button.state(["disabled"])
             self.buttons[axis,"home"]=button
+        self.all_home=ttk.Button(shortcuts,text="Home XYZ",state="disabled",
+                                command=lambda:station.safe(lambda:self.request("XYZ","home")))
+        self.all_home.pack(side="left",padx=(0,3))
         self.toggle_btn=station.button(shortcuts,"Manual Move ▾",self.toggle,False)
         self.usb_btn=station.button(shortcuts,"Check USB",station.check_usb)
-        # Keep Stop in a fixed place as the status text changes.
-        slot=ttk.Frame(shortcuts,width=135,height=30)
-        slot.pack(side="left",padx=(3,0))
-        self.summary=ttk.Label(slot,anchor="center")
-        self.summary.place(relx=.5,rely=.5,anchor="center")
 
         ttk.Separator(self).pack(fill="x",pady=(0,3))
         title=ttk.Frame(self)
@@ -198,6 +202,8 @@ class StagePanel(ttk.Frame):
                     var.trace_add("write",lambda *args,k=axis+key,v=var:station.values.update({k:v.get().strip()}))
 
     def toggle(self):
+        if self.station.ctl.snapshot()["state"] in MANUAL_LASER:
+            return
         if self.winfo_manager():
             self.pack_forget()
             self.toggle_btn.config(text="Manual Move ▾")
@@ -213,14 +219,20 @@ class StagePanel(ttk.Frame):
     def request(self,axis,action):
         ctl=self.station.ctl
         with ctl.lock:
+            if ctl.active or ctl.approval or ctl.closing or ctl.laser_fault:
+                return
             if not ctl.usb.get("usb_ok") or not ctl.last_probe or time.monotonic()-ctl.last_probe>300:
                 raise RuntimeError("Run Check USB first. Readings expire after five minutes.")
             rows=ctl.usb["axes"]
-        step,target,low,high=[self.fields[axis,key][0].get() for key in ("step","target","lo","hi")]
-        command=prepare(axis,action,rows,step,target,low,high)
-        note=travel_note({axis:rows[axis]})
+        if axis=="XYZ":
+            command=prepare(axis,action,rows)
+            note=travel_note(rows)
+        else:
+            step,target,low,high=[self.fields[axis,key][0].get() for key in ("step","target","lo","hi")]
+            command=prepare(axis,action,rows,step,target,low,high)
+            note=travel_note({axis:rows[axis]})
         if messagebox.askokcancel("Confirm physical motion",command.confirmation()+("\n\n"+note if note else ""),
-                default="cancel",icon="warning",parent=self.station.root):
+                default="cancel",icon="question",parent=self.station.root):
             ctl.manual(command)
 
     def refresh(self,rows,fresh,busy,state,active):
@@ -245,13 +257,12 @@ class StagePanel(ttk.Frame):
         self.hint.config(text=hint)
         for _,box in self.fields.values():
             box.state(["disabled" if busy else "!disabled"])
-        unhomed=[]
         problems=[]
         for axis,labels in self.positions.items():
             row=rows.get(axis) if fresh or active else None
             if not row:
                 status="Check USB"
-            elif active==axis:
+            elif active in (axis,"XYZ"):
                 status=state.title()
             elif row["moving"]:
                 status="Moving"
@@ -263,7 +274,6 @@ class StagePanel(ttk.Frame):
                 problems.append(axis)
             elif not row["homed"]:
                 status="Not homed"
-                unhomed.append(axis)
             elif axis in soft:
                 status="Check limits"
             else:
@@ -271,30 +281,13 @@ class StagePanel(ttk.Frame):
             labels[0].config(text=status)
             labels[1].config(text=f"{row['counts']:,}" if row else "—")
             labels[2].config(text=f"{row['mm']:.5f}" if row and row["homed"] and
-                             not (active==axis and state=="HOMING") else "—")
+                             not (active in (axis,"XYZ") and state=="HOMING") else "—")
             for action in ("home","-","+","move"):
                 allow=not limits and not busy and fresh and row and status in ("Homed","Not homed","Check limits") and (
                     action=="home" or (row["homed"] and axis not in soft))
                 self.buttons[axis,action].state(["!disabled" if allow else "disabled"])
-        if active:
-            summary=f"{state.title()} {active}"
-        elif state=="LASER_FAULT":
-            summary="Locked"
-        elif limits:
-            summary="Limit: "+" ".join(limits)
-        elif busy:
-            summary="Controls locked"
-        elif not fresh or set(rows)!=set(SERIALS):
-            summary="Refresh USB"
-        elif problems:
-            summary="Check "+" ".join(problems)
-        elif unhomed:
-            summary="Not homed: "+" ".join(unhomed)
-        elif soft:
-            summary="Check limits: "+" ".join(soft)
-        else:
-            summary="All axes homed"
-        self.summary.config(text=summary,style="Alert.TLabel" if limits and not active else "TLabel")
+        can_home_all=fresh and not busy and not limits and not soft and not problems and set(rows)==set(SERIALS)
+        self.all_home.state(["!disabled" if can_home_all else "disabled"])
 
 
 class Station:
@@ -302,25 +295,38 @@ class Station:
         self.root,self.ctl=root,ctl
         self.shutdown=threading.Event()
         self.external_shutdown=False
+        self.startup_worker=None
         self.network="Connecting"
         self.last_network=None
         self.last_usb=None
         self.last_frame=None
-        self.monitor=True
+        self.follow_plot=True
+        self.manual_review=None
+        self.review_panel=None
+        self.cal_fit=True
+        self.await_reference=None
+        self.subtract_dark=tk.BooleanVar(value=True)
+        self.full_range=tk.BooleanVar(value=False)
         self.focus=tk.BooleanVar(value=False)
         self.ticket=tk.StringVar()
         self.idle_controls=[]
         self.aux_controls=[]
         self.values={a+side:"" for a in "XYZ" for side in ("lo","hi")}
-        self.values.update(nx="1",ny="1",dx="0.05",dy="0.05",radius="0.08",clearance="",focus_mode="silicon")
+        self.values.update(nx="1",ny="1",dx="0.05",dy="0.05",radius="0.08",clearance="")
         root.title(TITLE)
         sw,sh=root.winfo_screenwidth(),root.winfo_screenheight()
         width,height=min(1920,sw-44),min(890,sh-96)
         root.geometry(f"{width}x{height}+{max(0,(sw-width)//2)}+{max(0,(sh-height)//3)}")
         root.minsize(900,590)
         root.protocol("WM_DELETE_WINDOW",self.quit)
-        root.bind("<Escape>",lambda event:ctl.laser_off())
-        root.bind("<Unmap>",lambda event:ctl.laser_off() if event.widget is root else None,add="+")
+        def cancel_emission(reason):
+            self.clear_review()
+            if ctl.snapshot()["state"] == "CALIBRATING":
+                ctl.stop()
+            else:
+                ctl.laser_off(reason)
+        root.bind("<Escape>",lambda event:cancel_emission("Escape key"))
+        root.bind("<Unmap>",lambda event:cancel_emission("Window hidden") if event.widget is root else None,add="+")
         appearance.configure(root)
         body=ttk.Frame(root,padding=(10,9,10,5))
         body.pack(fill="both",expand=True)
@@ -328,25 +334,37 @@ class Station:
         self.bar.pack(fill="x")
         self.stages=StagePanel(body,self)
         g=self.bar.group()
-        self.stop_btn=self.button(g,"Stop",ctl.stop,False)
-        self.pause_btn=self.button(g,"Pause",ctl.pause,False)
-        self.resume_btn=self.button(g,"Resume",self.resume,False)
+        self.stop_btn=self.button(g,"Stop",self.stop_all,False)
         g=self.bar.group()
         ttk.Label(g,text="Power").pack(side="left",padx=(0,5))
-        self.power=ttk.Combobox(g,state="readonly",values=tuple(CHECK_POWER),width=14,font=BASE)
+        self.power=ttk.Combobox(g,state="readonly",values=tuple(CHECK_POWER),width=8,font=BASE)
         self.power_pending_reset=False
         self.power.set(Power.LOW.label)
         self.power.pack(side="left",padx=(0,5))
-        self.ld_btn=self.button(g,"Laser ON",self.laser_on)
-        self.off_btn=self.button(g,"Laser OFF",ctl.laser_off,False)
+        self.integration=tk.StringVar(value="100")
+        ttk.Label(g,text="Integration").pack(side="left",padx=(4,4))
+        self.integration_box=ttk.Spinbox(g,from_=100,to=10000,increment=1,width=6,
+                                        textvariable=self.integration,justify="right",font=BASE)
+        self.integration_box.pack(side="left")
+        ttk.Label(g,text="ms").pack(side="left",padx=(3,8))
         g=self.bar.group()
-        self.button(g,"Capture Dark",self.capture_dark)
-        self.button(g,"Draw Once",self.draw_once,False)
+        self.ld_btn=self.button(g,"Laser ON",self.laser_on)
+        self.off_btn=self.button(g,"Laser OFF",self.end_manual,False)
+        g=self.bar.group()
+        self.monitor_start_allowed=False
+        self.monitor_btn=ttk.Button(g,text="Monitor…",width=13,
+                                    command=lambda:self.safe(self.monitor))
+        self.single_btn=ttk.Button(g,text="Single Scan",
+                                   command=lambda:self.safe(lambda:self.ctl.detector_request(single=True)))
+        for btn in (self.monitor_btn,self.single_btn):
+            btn.pack(side="left",padx=(0,3))
+            btn.state(["disabled"])
         self.tools=Toolbar(body)
         self.tools.pack(fill="x",pady=(2,3))
         g=self.tools.group()
         ttk.Label(g,text="Scans: Low").pack(side="left",padx=(0,7))
-        self.zero_btn=self.button(g,"Auto Focus",self.zero_dialog)
+        self.zero_btn=ttk.Button(g,text="Auto Focus",command=lambda:self.safe(self.zero_dialog))
+        self.zero_btn.pack(side="left",padx=(0,3))
         self.scan_btn=self.button(g,"Grid Scan",lambda:self.launch(None))
         g=self.tools.group()
         self.axis=ttk.Combobox(g,state="readonly",values=("Y axis","X axis"),width=7,font=BASE)
@@ -356,18 +374,32 @@ class Station:
         g=self.tools.group()
         self.button(g,"Scan Setup...",self.setup)
         g=self.tools.group()
-        self.monitor_btn=self.button(g,"Monitor: ON",self.toggle_monitor,False)
+        self.follow_btn=self.button(g,"Auto Plot: ON",self.toggle_plot,False)
+        self.button(g,"Redraw",self.draw_once,False)
         self.button(g,"Analyze Latest",self.analyze,False)
+        self.button(g,"Peak Fit...",lambda:spectrum_ui.fit_dialog(self))
+        g=self.tools.group()
+        self.dark_box=ttk.Checkbutton(g,text="Dark Subtraction",variable=self.subtract_dark,
+                                      command=self.change_display)
+        self.dark_box.pack(side="left",padx=(0,6))
+        self.dark_box.state(["disabled"])
+        self.subtract_dark.set(False)
+        ttk.Checkbutton(g,text="Full range",variable=self.full_range,
+                        command=self.change_display).pack(side="left")
         g=self.tools.group()
         self.arm_btn=self.button(g,"Arm iHub",self.arm_options)
-        self.button(g,"Open iHub",lambda:webbrowser.open(PROJECT),False)
+        self.button(g,"Open iHub",self.open_ihub,False)
+        g=self.tools.group()
+        self.button(g,"Capture Dark",self.capture_dark)
+        self.button(g,"Calibration...",lambda:spectrum_ui.calibration_dialog(self))
         g=self.tools.group()
         self.button(g,"Globus Login",ctl.login)
         self.button(g,"Retry Upload",self.retry)
         self.button(g,"Open Data",self.open_data,False)
         self.button(self.tools.group(),"Open Spectrum...",self.open_spectrum)
-        ttk.Checkbutton(self.tools.group(),text="Focus curve",variable=self.focus,
-                        command=lambda:self.plot.switch(self.focus.get())).pack(side="left",pady=5)
+        self.focus_box=ttk.Checkbutton(self.tools.group(),text="Focus curve",variable=self.focus,
+                                       command=lambda:self.plot.switch(self.focus.get()))
+        self.focus_box.pack(side="left",pady=5)
         ttk.Separator(body).pack(fill="x",pady=(0,6))
         self.approval_row=ttk.Frame(body)
         ttk.Label(self.approval_row,text="One-time iHub code").pack(side="left")
@@ -385,6 +417,8 @@ class Station:
         self.progress.pack(side="right",padx=8)
         self.counter=ttk.Label(footer)
         self.counter.pack(side="right")
+        self.pause_btn=ttk.Button(footer,text="Pause",command=lambda:self.safe(ctl.pause))
+        self.resume_btn=ttk.Button(footer,text="Resume",command=lambda:self.safe(self.resume))
         self.message=ttk.Label(footer,anchor="w",width=1)
         self.message.pack(fill="x",expand=True,side="left",padx=2)
         self.main=ttk.Frame(body)
@@ -406,10 +440,11 @@ class Station:
         self.raman=Log(self.side,"RamanAutofocus / Analysis")
         self.raman.grid(row=1,column=0,sticky="nsew",pady=(6,0))
         self.main.bind("<Configure>",lambda e:self.side.configure(width=max(275,min(360,int(e.width*.29)))))
-        self.laser.append("Power applies to Laser ON. Auto Focus and scans use Low.")
-        self.laser.append("Laser OFF or Esc ends manual control.")
-        self.laser.append("100 ms integration · 200 ms cycle.")
+        self.laser.append("Home XYZ first. Review Laser ON or Monitor below the toolbar.")
+        self.laser.append("Manual integration 100–10000 ms. Automatic scans use Low, 100 ms.")
+        self.laser.append("Laser OFF or Esc ends emission. Verify shutdown at the instrument.")
         self.raman.append("Auto Focus searches along Z with X and Y fixed. Use Scan Setup for grids and lines.")
+        self.raman.append(spectrum_ui.profile_text(self.ctl))
         self.raman.append("Globus destination  /pcl_photonics/raman_workflows/")
         self.tick()
 
@@ -427,11 +462,12 @@ class Station:
             fn()
         except Exception as exc:
             if self.ctl.snapshot()["state"] in MANUAL_LASER:
-                self.ctl.laser_off()
+                self.ctl.laser_off("UI exception")
                 self.laser.append(f"OFF requested. Verify hardware shutdown. {exc}","error")
                 return
             self.raman.append(str(exc),"error")
-            messagebox.showwarning(TITLE,str(exc),parent=self.root)
+            if self.review_panel is not None:
+                self.clear_review()
 
     def dialog(self,title):
         win=tk.Toplevel(self.root)
@@ -455,7 +491,7 @@ class Station:
 
     def setup(self):
         win,panel=self.dialog("Scan Setup")
-        values={k:tk.StringVar(value=v) for k,v in self.values.items() if k!="focus_mode"}
+        values={k:tk.StringVar(value=v) for k,v in self.values.items()}
         group=ttk.LabelFrame(panel,text="Stage positions and safe travel (absolute mm)",padding=10)
         group.pack(fill="x")
         for i,head in enumerate(("Axis","KDC101","Last check","Minimum","Maximum")):
@@ -480,15 +516,11 @@ class Station:
             j=2*(i%2)
             ttk.Label(group,text=name,width=17).grid(row=i//2,column=j,sticky="w",padx=7)
             ttk.Entry(group,width=11,textvariable=values[key]).grid(row=i//2,column=j+1,padx=7,pady=5)
-        ttk.Label(group,text="Focus signal").grid(row=3,column=0,sticky="w",padx=7)
-        mode=ttk.Combobox(group,state="readonly",values=tuple(FOCUS_MODES),width=23,font=BASE)
-        mode.current(tuple(FOCUS_MODES.values()).index(self.values["focus_mode"]))
-        mode.grid(row=3,column=1,columnspan=3,sticky="w",padx=7,pady=5)
         ttk.Label(group,text="Home Z once before scanning. The safe Z range must include zero.\n"
                   "The current position is the first XY point and Z search center.\n"
                   "Set 1 × 1 for Z only. The stage returns to Clearance Z after each point.\n"
                   "Each point uses 5 coarse frames, 5 fine frames and 1 repeat.").grid(
-                  row=4,columnspan=4,padx=7,pady=(7,2),sticky="w")
+                  row=3,columnspan=4,padx=7,pady=(7,2),sticky="w")
         def apply():
             config={k:v.get().strip() for k,v in values.items()}
             try:
@@ -503,23 +535,41 @@ class Station:
                 if not .016<=float(config["radius"])<=1:
                     raise ValueError()
             except ValueError:
-                messagebox.showwarning("Scan Setup","Check numeric entries. Use 1–100 points and a Z radius of 0.016–1 mm.",parent=win)
+                note_label.config(text="Check numbers, point counts (1–100) and Z radius (0.016–1 mm).")
                 return
-            config["focus_mode"]=FOCUS_MODES[mode.get()]
             self.values=config
             self.stages.sync_limits()
-            self.raman.append(f"{mode.get()} autofocus · Grid {config['nx']} × {config['ny']}, Z ±{config['radius']} mm.")
+            self.raman.append(f"Grid {config['nx']} × {config['ny']} · Z autofocus ±{config['radius']} mm.")
             win.destroy()
         ttk.Button(panel,text="Cancel",command=win.destroy).pack(side="right")
         ttk.Button(panel,text="Apply",command=apply).pack(side="right",padx=6)
-        ttk.Label(panel,text="Apply saves settings only. No motion.").pack(side="left")
+        note_label=ttk.Label(panel,text="Apply saves settings only. No motion.",wraplength=340)
+        note_label.pack(side="left")
         self.show(win)
+
+    def clear_review(self, *, reset_power=True):
+        if self.manual_review is None and self.review_panel is None:
+            return
+        self.manual_review=None
+        panel,self.review_panel=self.review_panel,None
+        if panel is not None:
+            panel.destroy()
+        if reset_power:
+            self.power.set(Power.LOW.label)
+
+    def end_manual(self):
+        self.clear_review()
+        self.ctl.laser_off()
+
+    def stop_all(self):
+        self.clear_review()
+        self.ctl.stop()
 
     def zero_dialog(self):
         win,panel=self.dialog("Auto Focus")
         ttk.Label(panel,text="Fixed X and Y    ·    Home Z first    ·    Low power").pack(anchor="w")
-        ttk.Label(panel,text="Scan the approved Z range and refine the strongest signal.\n"
-                  "Confirm the focus with a repeat, then return to zero.").pack(anchor="w",pady=(5,10))
+        ttk.Label(panel,text="Auto Focus scores each spectrum and refines the best Z.\n"
+                  "Z returns to zero after a repeat confirms focus.").pack(anchor="w",pady=(5,10))
         zrow=self.ctl.usb.get("axes",{}).get("Z")
         if zrow and self.ctl.last_probe and time.monotonic()-self.ctl.last_probe<=300:
             advice=travel_note({"Z":zrow})
@@ -536,20 +586,25 @@ class Station:
         ttk.Label(box,text="Use 0 to sample at home.").grid(row=0,column=2,sticky="w")
         ttk.Label(box,text="Leave a collision margin.").grid(row=1,column=2,sticky="w")
         ttk.Label(box,text="0.02 to 0.10 mm").grid(row=2,column=2,sticky="w")
-        signal=tk.StringVar(value="Broadband")
-        ttk.Label(box,text="Focus signal").grid(row=3,column=0,sticky="w",padx=5,pady=3)
-        ttk.Combobox(box,textvariable=signal,values=tuple(FOCUS_MODES),state="readonly",
-                     width=23,font=BASE).grid(row=3,column=1,columnspan=2,sticky="w",padx=6,pady=3)
         note=ttk.Label(box,text="",wraplength=460,justify="left")
-        note.grid(row=4,column=0,columnspan=3,pady=(8,4),sticky="w")
+        note.grid(row=3,column=0,columnspan=3,pady=(8,4),sticky="w")
         def plan_now():
             with self.ctl.lock:
                 self.ctl._idle()
                 if (not self.ctl.usb.get("usb_ok") or not self.ctl.last_probe or
                         time.monotonic()-self.ctl.last_probe>300):
                     raise ValueError("Run Check USB before a live search.")
-                plan=zero_plan(self.ctl.usb["axes"],limit.get(),step.get(),first.get(),
-                               focus_mode=FOCUS_MODES.get(signal.get()))
+                rows=self.ctl.usb["axes"]
+                missing=[a for a in "XY" if not rows[a]["homed"]]
+                issues=[]
+                if missing:
+                    issues.append("Not homed: "+", ".join(missing)+". Auto Focus only moves Z.")
+                if rows["Z"]["counts"] < 0 and not at_z_home(rows["Z"]):
+                    issues.append(f"Z reads {rows['Z']['counts']} counts outside the home tolerance.")
+                if issues:
+                    raise ValueError(" ".join(issues)+" Verify the stage references and clearance on site "
+                                     "before any homing or search.")
+                plan=zero_plan(rows,limit.get(),step.get(),first.get())
                 return plan,self.ctl.review_home(plan)
         def review(remote):
             try:
@@ -559,7 +614,7 @@ class Station:
                 action="Arm one iHub run" if remote else "Start a live Z search"
                 if not messagebox.askokcancel("Confirm Z motion and laser exposure",
                         f"{action}?\n\n{home_notice(reviewed)}"
-                        f"Focus signal: {signal.get()}. X and Y locked at {plan.origin['X']:.5f}, {plan.origin['Y']:.5f} mm.\n"
+                        f"X and Y locked at {plan.origin['X']:.5f}, {plan.origin['Y']:.5f} mm.\n"
                         f"From zero, sample Z {plan.start:g} to {plan.maximum:g} mm, then refine inside this interval.\n"
                         "The controller may report only a lower limit after Home.\n"
                         f"I independently verified the {plan.maximum:g} mm software stop and collision margin.\n"
@@ -570,16 +625,19 @@ class Station:
                         "decreasing Z to zero moves away from the sample safely. I am the trained\n"
                         "operator on site. I verified the enclosure, reflected beam containment,\n"
                         "interlocks, protective equipment and emergency stop. I will stay on site.",
-                        default="cancel",icon="warning",parent=win):
+                        default="cancel",icon="question",parent=win):
                     return
                 code=self.ctl.approve(plan,reviewed)
                 win.destroy()
                 if not remote:
                     self.ctl.start(code)
             except (RuntimeError,ValueError) as exc:
-                messagebox.showwarning("Auto Focus",str(exc),parent=win if win.winfo_exists() else self.root)
+                if win.winfo_exists():
+                    note.config(text=str(exc))
+                else:
+                    self.raman.append(str(exc),"error")
         actions=ttk.Frame(box)
-        actions.grid(row=5,column=0,columnspan=3,sticky="e",pady=(5,0))
+        actions.grid(row=4,column=0,columnspan=3,sticky="e",pady=(5,0))
         arm=ttk.Button(actions,text="Review for iHub...",command=lambda:review(True))
         arm.pack(side="left",padx=5)
         start=ttk.Button(actions,text="Review live search...",command=lambda:review(False))
@@ -594,13 +652,27 @@ class Station:
                 enabled=False
             start.state(["!disabled" if enabled else "disabled"])
             arm.state(["!disabled" if enabled and self.network=="Connected" else "disabled"])
-        for v in (limit,step,first,signal):
+        for v in (limit,step,first):
             v.trace_add("write",update)
         update()
         bottom=ttk.Frame(panel)
         bottom.pack(fill="x",pady=(12,0))
         ttk.Button(bottom,text="Cancel",command=win.destroy).pack(side="right")
         self.show(win)
+
+    def open_ihub(self):
+        # Keep monitoring available during an active or locally armed campaign.
+        # Never refresh hardware or subscriptions under a running task.
+        with self.ctl.lock:
+            monitor = self.ctl.active or self.ctl.approval is not None or self.ctl.laser_fault
+        if monitor:
+            self.raman.append("Opening the project for monitoring. No new USB check.")
+            webbrowser.open(PROJECT)
+        elif running(LAUNCHER):
+            self.raman.append("A Portable Raman start or stop is already in progress.")
+        else:
+            self.raman.append("Checking iHub and USB before opening the project...")
+            os.startfile(Path(__file__).resolve().parents[1] / "Start Portable Raman.cmd")
 
     def arm_options(self):
         if self.network!="Connected":
@@ -627,7 +699,7 @@ class Station:
         warning="Authorize one iHub run within five minutes" if remote else "Start a live scan immediately"
         if messagebox.askokcancel("Confirm motion and laser exposure",
             f"{warning}?\n\n{home_notice(reviewed)}"
-            f"{mode}   ·   {plan.nx} × {plan.ny} points   ·   {plan.focus_mode}\n"
+            f"{mode}   ·   {plan.nx} × {plan.ny} points\n"
             f"X  {min(xs):.5f} to {max(xs):.5f} mm\nY  {min(ys):.5f} to {max(ys):.5f} mm\n"
             f"Z  {z-plan.radius:.5f} to {z+plan.radius:.5f} mm\nClearance Z  {plan.clearance:g} mm\n"
             "Returns to Clearance Z after each confirmed point.\n"
@@ -635,7 +707,7 @@ class Station:
             "Completed data will transfer to /pcl_photonics/raman_workflows/.\n\n"
             f"I have verified the axes, {COUNTS_PER_MM:,} counts/mm scale, entire travel path, "
             "laser enclosure, interlocks and emergency stop. I will stay at the instrument.",
-            parent=self.root,default="cancel",icon="warning"):
+            parent=self.root,default="cancel",icon="question"):
             code=self.ctl.approve(plan,reviewed)
             if not remote:
                 self.ctl.start(code)
@@ -643,14 +715,15 @@ class Station:
     def resume(self):
         if self.ctl.snapshot()["simulated"] or messagebox.askokcancel("Resume live scan",
                 "Verify the stage position, laser protection and clearances before resuming.",
-                default="cancel",icon="warning",parent=self.root):
+                default="cancel",icon="question",parent=self.root):
             self.ctl.resume()
 
     def capture_dark(self):
+        ms=validate_integration(self.integration.get())
         if messagebox.askokcancel("Capture Dark","Shield the optical path according to the lab procedure.\n"
-                "Capture one 100 ms dark frame with the laser disabled?\n"
+                f"Capture one {ms} ms dark frame with the laser disabled?\n"
                 "No stage motion or upload.",default="cancel",parent=self.root):
-            self.ctl.dark()
+            self.ctl.dark(ms)
 
     def check_usb(self):
         if self.ctl.laser_fault:
@@ -661,58 +734,153 @@ class Station:
                     "I am the operator on site and have verified safe shutdown under the lab procedure.\n\n"
                     "Read the laser state and axis positions to restore controls? "
                     "No enable, power change, motion or acquisition.",
-                    default="cancel",icon="warning",parent=self.root):
+                    default="cancel",icon="question",parent=self.root):
                 return
             return self.ctl.check(cleared=True)
         return self.ctl.check()
 
-    def review_laser_on(self):
-        try:
-            power=Power.require(CHECK_POWER.get(self.power.get()))
-            reviewed=self.ctl.reference_ready(power)
-        except Exception:
-            self.power.set(Power.LOW.label)
-            raise
-        text=(f"{power.label} nominal · up to {power.value[2]:g} mW at 25 °C\n"
-              "Manual emission until Laser OFF, Esc or Stop. No countdown.\n"
-              "Stay at the controls. No spectrum will be recorded.\n"
-              "No motion, upload or automatic retry.\n\n"
-              "Class 3B · Invisible 785 nm laser. USB delays can prolong emission.\n"
-              "The SDK reads settings only. Keep the beam and reflections enclosed.\n\n"
-              "I am the trained operator on site. I have resolved the previous indicator discrepancy "
-              "and verified the enclosure, sample safety, interlocks, protective equipment "
-              "and independent hardware shutdown for this power under the lab procedure. "
-              "I will verify shutdown at the instrument.\n\n"
-              f"Enable manual emission at {power.label}?")
-        opened=time.monotonic()
-        try:
-            if not messagebox.askokcancel(f"Laser ON · {power.label}",text,default="cancel",
-                                          icon="warning",parent=self.root):
-                return None
-            if time.monotonic()-opened>60 or self.power.get()!=power.label:
-                raise RuntimeError("Confirmation expired or power changed. Review again.")
-            self.power_pending_reset=True
-            self.power.config(state="disabled")
-            return reviewed
-        finally:
-            if not self.power_pending_reset:
-                self.power.set(Power.LOW.label)
+    def monitor(self):
+        # Preview cannot implicitly restart a session that just ended.
+        if self.monitor_start_allowed:
+            self.laser_on(start_monitor=True)
+        else:
+            self.ctl.detector_request(single=False)
 
-    def laser_on(self):
-        reviewed=self.review_laser_on()
-        if reviewed is None:
+    def laser_on(self, *, start_monitor=False):
+        if self.ctl.active or self.manual_review or self.review_panel is not None:
             return
-        if self.root.state() not in ("normal","zoomed"):
-            raise RuntimeError("Restore the station window before manual control.")
+        ms=validate_integration(self.integration.get())
+        self.integration.set(str(ms))
+        power=Power.require(CHECK_POWER.get(self.power.get()))
+        self.manual_review=(self.ctl.check_manual_position(),power,ms,start_monitor)
+        self.root.after(100,self.finish_manual_check)
+
+    def finish_manual_check(self):
+        if not self.manual_review:
+            return
+        thread,power,ms,start_monitor=self.manual_review
+        if thread.is_alive():
+            self.root.after(100,self.finish_manual_check)
+            return
+        self.manual_review=None
+        with self.ctl.lock:
+            if (self.ctl.thread is not thread or self.ctl.snapshot()["state"]!="IDLE"
+                    or self.ctl.active or self.ctl.closing or self.ctl.approval or self.ctl.laser_fault
+                    or not self.ctl.last_probe or self.ctl.manual_marker.exists()
+                    or self.root.state() not in ("normal","zoomed") or self.root.grab_current()):
+                return
+        if power.label==self.power.get() and str(ms)==self.integration.get().strip():
+            self.safe(lambda:self.review_laser_on(power,ms,start_monitor))
+        else:
+            self.laser.append("Manual settings changed. Review again.")
+
+    def review_laser_on(self,power,ms,start_monitor):
+        reviewed=self.ctl.reference_ready(power)
+        rows=self.ctl.usb["axes"]
+        unhomed=[a for a in SERIALS if not rows[a]["homed"]]
+        if unhomed:
+            self.power.set(Power.LOW.label)
+            self.laser.append("Laser OFF. Not homed · "+", ".join(unhomed)+
+                              ". Verify clearance before Home, then try again.")
+            return
+        bounds=monitor_bounds(rows)
+        action="Laser ON + Monitor" if start_monitor else "Laser ON"
+        opened=time.monotonic()
+        panel=ttk.Frame(self.main.master,padding=(7,4),relief="solid",borderwidth=1)
+        self.review_panel=panel
+        panel.pack(before=self.main,fill="x",pady=(0,6))
+        header=ttk.Frame(panel)
+        header.pack(fill="x")
+        positions="   ".join(f"{a} {rows[a]['mm']:.5f}" for a in SERIALS)
+        ttk.Label(header,text=f"{power.label} · {ms} ms/frame · Continuous 785 nm · Class 3B   |   "
+                  f"{positions} mm").pack(side="left")
+        span=ttk.Label(header)
+        span.pack(side="left",padx=(15,0))
+        limits_row=ttk.Frame(panel)
+        fields={}
+        approved=tk.BooleanVar(value=False)
+        def toggle_bounds():
+            if limits_row.winfo_manager():
+                limits_row.pack_forget()
+                edit.config(text="Edit limits")
+            else:
+                limits_row.pack(after=header,fill="x",pady=3)
+                edit.config(text="Hide limits")
+        edit=ttk.Button(header,text="Edit limits",command=toggle_bounds)
+        edit.pack(side="right")
+        for a in SERIALS:
+            for side,preset in zip(("lo","hi"),bounds[a]):
+                ttk.Label(limits_row,text=a+" min" if side=="lo" else "max").pack(side="left",padx=(8,3))
+                value=tk.StringVar(value=str(int(preset)) if float(preset).is_integer() else str(preset))
+                ttk.Entry(limits_row,width=8,justify="center",textvariable=value).pack(side="left")
+                fields[a,side]=value
+        ttk.Label(limits_row,text="mm  ·  Manual wheels only").pack(side="left",padx=8)
+        safety=ttk.Label(panel,justify="left",wraplength=820,
+            text="Invisible continuous beam. External wheels only. USB cannot stop them. "
+                 "Stay at the controls. Use Laser OFF or Esc and verify shutdown on site. "
+                 "Check lab approval for this power, PPE, beam and reflection enclosure, interlocks, "
+                 "independent stops, clearances and emergency shutdown.")
+        safety.pack(anchor="w",pady=(2,0))
+        panel.bind("<Configure>",lambda event:safety.config(wraplength=max(400,event.width-20)))
+        actions=ttk.Frame(panel)
+        actions.pack(fill="x")
+        note=ttk.Label(panel,wraplength=810)
+        def changed(*_):
+            approved.set(False)
+            note.pack_forget()
+            spans=[fields[a,"lo"].get()+"–"+fields[a,"hi"].get() for a in SERIALS]
+            label="XYZ "+spans[0] if len(set(spans))==1 else "   ".join(a+" "+v for a,v in zip(SERIALS,spans))
+            span.config(text=f"{label} mm" if len(label)<=34 else "Review custom limits")
+        def start():
+            if self.review_panel is not panel:
+                return
+            if (time.monotonic()-opened>60 or self.power.get()!=power.label
+                    or str(ms)!=self.integration.get().strip() or self.root.grab_current()
+                    or self.root.state() not in ("normal","zoomed")):
+                self.clear_review()
+                self.laser.append("Review expired or changed. Laser ON cancelled.")
+                return
+            if not approved.get():
+                return
+            try:
+                limits={a:tuple(float(fields[a,s].get()) for s in ("lo","hi")) for a in SERIALS}
+                wheel=WheelReview.review(rows,limits)
+            except (ValueError,RuntimeError) as exc:
+                note.config(text=str(exc))
+                note.pack(anchor="w")
+                approved.set(False)
+                return
+            self.clear_review(reset_power=False)
+            self.safe(lambda:self.start_manual(reviewed,wheel,ms,start_monitor))
+        ttk.Checkbutton(actions,variable=approved,
+            text="I am trained and on site. I verified these conditions and the XYZ limits, and resolved prior faults.").pack(side="left")
+        start_btn=ttk.Button(actions,text=f"{action} · {power.label}",command=start,state="disabled")
+        start_btn.pack(side="right")
+        back=ttk.Button(actions,text="Cancel",command=self.clear_review)
+        back.pack(side="right",padx=6)
+        approved.trace_add("write",lambda *_:start_btn.state(["!disabled" if approved.get() else "disabled"]))
+        for value in fields.values():
+            value.trace_add("write",changed)
+        changed()
+        back.focus_set()
+        def expire():
+            if self.review_panel is panel:
+                self.clear_review()
+                self.laser.append("Review expired. Laser remains OFF.")
+        self.root.after(60000,expire)
+
+    def start_manual(self,reviewed,wheel,ms,start_monitor):
+        self.power_pending_reset=True
+        self.power.config(state="disabled")
+        self.integration_box.config(state="disabled")
         self.ctl.last_ui_tick=time.monotonic()
-        self.ctl.laser_on(reviewed)
+        self.ctl.laser_on(reviewed,wheel=wheel,integration_ms=ms,start_monitor=start_monitor)
         self.manual_controls(True)
         self.off_btn.focus_set()
-        # A diagnostic never produces a spectrum. Clear even a frozen or opened file.
         self.focus.set(False)
         self.plot.focus_mode=False
         self.plot.zoom=None
-        self.plot.update_frame(None,"",[])
+        self.show_frame(None,"",[])
 
     def retry(self):
         directory=filedialog.askdirectory(title="Select a completed live session",initialdir=self.ctl.data,mustexist=True)
@@ -723,41 +891,60 @@ class Station:
         self.ctl.data.mkdir(parents=True,exist_ok=True)
         os.startfile(self.ctl.data)
 
-    def toggle_monitor(self):
-        self.monitor=not self.monitor
-        self.monitor_btn.config(text="Monitor: ON" if self.monitor else "Monitor: OFF")
-        self.laser.append("Display follows incoming spectra." if self.monitor else
-                           "Plot frozen. Acquisition continues independently.")
-        if self.monitor and self.ctl.frame is not None:
+    def toggle_plot(self):
+        self.follow_plot=not self.follow_plot
+        self.follow_btn.config(text="Auto Plot: ON" if self.follow_plot else "Auto Plot: OFF")
+        self.laser.append("Display follows incoming scan spectra." if self.follow_plot else
+                           "Scan plot frozen. Acquisition continues independently.")
+        if self.follow_plot and self.ctl.frame is not None:
             self.draw_once()
 
     def draw_once(self):
         with self.ctl.lock:
             frame,kind,curve=self.ctl.frame,self.ctl.display_kind,list(self.ctl.history)
         if frame is not None:
-            self.plot.update_frame(frame,kind,curve)
+            self.show_frame(frame,kind,curve)
         elif self.plot.frame is not None:
             self.plot.render()
         else:
             self.open_spectrum()
 
+    def change_display(self):
+        if self.plot.full_range!=self.full_range.get():
+            self.plot.zoom=None
+        self.plot.full_range=self.full_range.get()
+        if not self.dark_box.instate(["disabled"]):
+            self.plot.subtract=self.subtract_dark.get()
+        self.plot.refresh_signal()
+
+    def show_frame(self,frame,kind,history):
+        # Reflect whether the actual file can be toggled. A corrected Viewer
+        # file contains no reversible raw trace and must never be subtracted twice.
+        paired=bool(frame and frame.get("dark_counts") is not None and not frame.get("dark_subtracted"))
+        self.dark_box.state(["!disabled" if paired else "disabled"])
+        self.subtract_dark.set(self.plot.subtract if paired else bool(frame and frame.get("dark_subtracted")))
+        self.plot.update_frame(frame,kind,history)
+
     def open_spectrum(self):
         source=filedialog.askopenfilename(title="Open a saved spectrum",initialdir=self.ctl.data,
-                                         filetypes=[("Raman frame","*.json")],parent=self.root)
+                                         filetypes=[("Raman spectra","*.json *.csv"),("Station frame","*.json"),
+                                                    ("RamanSpectrumViewer","*.csv")],parent=self.root)
         if not source:
             return
         path=Path(source)
-        data=json.loads(path.read_text(encoding="utf-8-sig"))
-        raw=data.get("counts") if isinstance(data,dict) else None
-        if not isinstance(raw,list) or len(raw)!=len(AXIS) or any(type(p)!=int or not 0<=p<=65535 for p in raw):
-            raise ValueError("Choose a point, focus or dark JSON file containing 2,048 detector counts.")
+        data=load_frame(path)
         data.setdefault("phase","saved")
         self.focus.set(False)
         self.plot.focus_mode=False
         self.plot.zoom=None
         simulated=data.get("simulated") is True or "simulation" in (s.lower() for s in path.parts)
         prefix="Saved simulation" if simulated else "Saved frame"
-        self.plot.update_frame(data,prefix,[])
+        if data.get("format")=="RamanSpectrumViewer":
+            prefix=f"Viewer · {data['frame_count']} frame(s)"
+            self.raman.append(f"Viewer axis · {data['source_nm']:.5f} nm · mean of {data['frame_count']} frame(s).")
+        elif data.get("legacy_axis"):
+            self.raman.append("No saved axis. Using the nominal 785 nm table.")
+        self.show_frame(data,prefix,[])
         self.raman.append(f"Loaded {path.name}. No exposure.")
 
     def analyze(self):
@@ -768,15 +955,18 @@ class Station:
         if self.focus.get():
             self.focus.set(False)
             self.plot.switch(False)
-        values=self.plot.frame["counts"]
-        selected=peaks(values)
+        values=self.plot.values
+        axis=self.plot.axis
+        lo,hi=self.plot.zoom or self.plot.extent
+        selected=peaks(values,axis,(lo,hi))
         self.plot.markers=selected
-        self.plot.reset()
-        self.raman.append(f"{self.plot.kind} · Raw local peaks, 250–2400 cm⁻¹")
+        self.plot.fit=None
+        self.plot.render()
+        self.raman.append(f"{self.plot.kind} · {self.plot.signal} · Peaks {lo:.1f}–{hi:.1f} cm⁻¹")
         if not selected:
             self.raman.append("No distinct peaks found.","warning")
         for i,contrast in selected:
-            self.raman.append(f"{AXIS[i]:.2f} cm⁻¹   {values[i]:,} counts   Δ {contrast:,}")
+            self.raman.append(f"{axis[i]:.2f} cm⁻¹   {values[i]:,.1f} counts   Δ {contrast:,.1f}")
         self.raman.append("Peak summary only. No material classification.")
 
     def show_usb(self,usb):
@@ -797,10 +987,11 @@ class Station:
     def manual_controls(self, manual):
         # An open file picker can intercept the OFF button while Tk still pumps events.
         for b in self.aux_controls:
-            if b not in (self.stop_btn,self.off_btn,self.pause_btn,self.resume_btn):
+            if b not in (self.stop_btn,self.off_btn):
                 b.state(["disabled" if manual else "!disabled"])
         self.off_btn.state(["!disabled" if manual else "disabled"])
         if manual:
+            self.zero_btn.state(["disabled"])
             for b in self.idle_controls:
                 b.state(["disabled"])
 
@@ -814,8 +1005,15 @@ class Station:
             rows=self.ctl.motion_rows or usb.get("axes",{})
             active_axis=self.ctl.motion_axis
             frame,kind,history=self.ctl.frame,self.ctl.display_kind,list(self.ctl.history)
+            live=self.ctl.live
+            direct=live is not None and live.monitor_session
+            preview,saving=live.status() if live is not None else (False,False)
             events=list(self.ctl.events)
             self.ctl.events.clear()
+        if self.review_panel is not None and (busy or fault or s["state"]!="IDLE" or not fresh):
+            self.clear_review()
+        reviewing=self.review_panel is not None
+        busy=busy or reviewing or self.manual_review is not None
         if self.network!=self.last_network:
             self.last_network=self.network
             self.hub.config(text="iHub broker  ·  "+self.network)
@@ -831,12 +1029,17 @@ class Station:
             self.last_frame=frame
             if frame is None:
                 self.plot.zoom=None
-            if self.monitor or kind=="Dark reference":
-                if kind=="Dark reference":
+            if self.follow_plot or (frame and frame.get("phase")=="manual") or kind in ("Dark reference","Silicon reference"):
+                if kind in ("Dark reference","Silicon reference"):
                     self.focus.set(False)
                     self.plot.focus_mode=False
                     self.plot.zoom=None
-                self.plot.update_frame(frame,kind,history)
+                if kind=="Silicon reference":
+                    self.plot.subtract=True
+                self.show_frame(frame,kind,history)
+                if kind=="Silicon reference" and frame:
+                    self.plot.zoom=(460.,580.)
+                    self.plot.render()
         if token:
             if self.ticket.get()!=token[0]:
                 self.ticket.set(token[0])
@@ -848,12 +1051,33 @@ class Station:
             self.approval_row.pack_forget()
         state=s["state"]
         manual=state in MANUAL_LASER
-        self.manual_controls(manual)
+        if self.await_reference and not busy:
+            sid,self.await_reference=self.await_reference,None
+            if state=="REFERENCE_SAVED" and frame and frame.get("session_id")==sid:
+                self.root.after_idle(lambda:self.safe(lambda:spectrum_ui.calibration_dialog(self)))
+        self.manual_controls(manual or reviewing)
+        enabled=state=="LASER_ENABLED" and live is not None and not fault
+        idle_ready=(not busy and not fault and not self.manual_review and not self.ctl.closing
+                    and usb.get("usb_ok") and self.ctl.last_probe and not active_limits(rows)
+                    and not software_limits(rows))
+        monitor_text="Monitor…"
+        if enabled:
+            monitor_text="End + OFF" if direct else ("Monitor: ON" if preview else "Monitor: OFF")
+        self.monitor_start_allowed=bool(idle_ready)
+        self.monitor_btn.configure(text=monitor_text)
+        self.monitor_btn.state(["!disabled" if idle_ready or (enabled and (direct or not saving)) else "disabled"])
+        self.single_btn.state(["!disabled" if enabled and not saving and live.stable() else "disabled"])
+        self.focus_box.state(["disabled" if manual or reviewing else "!disabled"])
+        self.zero_btn.state(["!disabled" if not busy and not fault else "disabled"])
+        if state=="CALIBRATING":
+            for b in self.aux_controls:
+                if b is not self.stop_btn:
+                    b.state(["disabled"])
         self.stages.refresh(rows,fresh,busy,state,active_axis)
         self.stages.usb_btn.config(text="Verify OFF" if fault else "Check USB")
         for b in self.idle_controls:
             b.state(["disabled" if busy or (fault and b is not self.stages.usb_btn) else "!disabled"])
-        if not fresh or active_limits(rows):
+        if not idle_ready:
             self.ld_btn.state(["disabled"])
         if not fresh or active_limits(rows) or software_limits(rows):
             for b in (self.scan_btn,self.line_btn,self.arm_btn):
@@ -862,9 +1086,14 @@ class Station:
         if not busy and self.power_pending_reset:
             self.power.set(Power.LOW.label)
             self.power_pending_reset=False
-        self.power.config(state="disabled" if busy or fault else "readonly")
-        self.pause_btn.state(["!disabled" if state in ("SCANNING","SIMULATING") else "disabled"])
-        self.resume_btn.state(["!disabled" if state in ("PAUSING","PAUSED") else "disabled"])
+        self.power.config(state="disabled" if busy or fault or self.manual_review else "readonly")
+        self.integration_box.config(state="disabled" if busy or fault or self.manual_review else "normal")
+        for button,visible in ((self.pause_btn,state in ("SCANNING","SIMULATING")),
+                               (self.resume_btn,state in ("PAUSING","PAUSED"))):
+            if visible and not button.winfo_manager():
+                button.pack(side="right",before=self.message,padx=6)
+            elif not visible and button.winfo_manager():
+                button.pack_forget()
         self.status.config(text=state.replace("_"," "),style=("Alert.TLabel" if state in (
             "ERROR","LASER_FAULT","LASER_ENABLED","LASER_STOPPING","USB_ERROR","FAILED","UPLOAD_PENDING","LIMIT_ACTIVE") else "TLabel"))
         self.counter.config(text=f"{s['point']} / {s['total']} points" if s["total"] else
@@ -874,14 +1103,55 @@ class Station:
         if self.root.state() in ("normal","zoomed"):
             self.ctl.last_ui_tick=time.monotonic()
         elif manual:
-            self.ctl.laser_off()
+            self.ctl.laser_off("Window not visible")
         self.root.after(120,self.tick)
 
-    def watch_launcher(self,restore,request,blocked):
+    def check_startup_usb(self, request, ack, done, ok):
+        """Acknowledge only a new, completed check from this controller."""
+        ctl = self.ctl
+        if request.wait():
+            # A previous launcher may have timed out while its check was still active.
+            self.startup_worker = None
+            done.set(False)
+            ok.set(False)
+            ack.set()
+            with ctl.lock:
+                try:
+                    if (not running(LAUNCHER) or self.root.grab_current() is not None
+                            or self.manual_review or self.review_panel is not None
+                            or ctl.laser_fault or ctl.manual_marker.exists()
+                            or ctl.active or ctl.approval or ctl.closing
+                            or ctl.state["state"] not in (
+                                "IDLE", "USB_ERROR", "LASER_DISABLED", "DARK_SAVED",
+                                "REFERENCE_SAVED", "SUCCEEDED", "UPLOAD_PENDING")):
+                        raise RuntimeError("Check the station state and open dialogs locally.")
+                    ctl.check()
+                    self.startup_worker = ctl.thread
+                except (RuntimeError, OSError, tk.TclError) as exc:
+                    self.raman.append(f"Startup USB check blocked. {exc}")
+                    done.set()
+            return
+        if self.startup_worker is None:
+            return
+        with ctl.lock:
+            if ctl.active and self.startup_worker is ctl.thread:
+                return
+            rows = ctl.usb.get("axes", {})
+            passed = (self.startup_worker is ctl.thread and not ctl.active and not ctl.closing
+                      and not ctl.laser_fault and ctl.state["state"] == "IDLE"
+                      and ctl.usb.get("usb_ok") is True
+                      and ctl.usb.get("sensor", {}).get("laser_enabled") is False
+                      and set(rows) == {"X", "Y", "Z"}
+                      and all(r.get("moving") is False for r in rows.values()))
+            self.startup_worker = None
+            ok.set(passed)
+            done.set()
+
+    def watch_launcher(self,restore,request,blocked,usb):
         if request.wait() and running(STOPPING):
             try:
-                if self.root.grab_current() is not None:
-                    raise RuntimeError("Close the open dialog before shutting down.")
+                if self.root.grab_current() is not None or self.manual_review or self.review_panel is not None:
+                    raise RuntimeError("Close the open dialog or cancel manual review before shutting down.")
                 self.ctl.reserve_shutdown()
             except (RuntimeError, OSError, tk.TclError, KeyError) as exc:
                 blocked.set()
@@ -895,7 +1165,8 @@ class Station:
             if self.root.state()=="iconic":
                 self.root.deiconify()
             (self.root.grab_current() or self.root).lift()
-        self.root.after(350,self.watch_launcher,restore,request,blocked)
+        self.check_startup_usb(*usb)
+        self.root.after(350,self.watch_launcher,restore,request,blocked,usb)
 
     def connect(self,online):
         def notify(msg):
@@ -905,12 +1176,13 @@ class Station:
             self.ctl.report(state="LASER_FAULT",message=self.ctl.recovery_notice())
         elif "--wait-for-usb" in sys.argv:
             self.ctl.report(message="No device opened. Verify laser shutdown on site before Check USB.")
-        else:
+        elif "--launcher-check" not in sys.argv:
             self.ctl.check()
         self.listener=threading.Thread(target=ihub.serve,args=(self.ctl,self.shutdown,notify),daemon=True)
         self.listener.start()
 
     def quit(self):
+        self.clear_review()
         with self.ctl.lock:
             self.ctl.stop()
             busy=self.ctl.active
@@ -921,7 +1193,7 @@ class Station:
             if self.ctl.snapshot()["state"] in MANUAL_LASER:
                 # Keep the window responsive and visible until the final readback.
                 return
-            messagebox.showinfo(TITLE,"A task is still active. Check the instruments and wait for it to finish before closing.")
+            self.raman.append("Task still active. Check the instruments and wait before closing.")
             return
         self.root.destroy()
 
@@ -933,10 +1205,11 @@ def main():
         if not first:
             restore.set()
             return
-        with Signal(ONLINE,manual=True) as online, Signal(STOP_REQUEST) as request, Signal(STOP_BLOCKED) as blocked:
+        with (Signal(ONLINE,manual=True) as online, Signal(STOP_REQUEST) as request,
+              Signal(STOP_BLOCKED) as blocked, usb_signals() as usb):
             root=tk.Tk()
             app=Station(root,Controller())
-            root.after(100,app.watch_launcher,restore,request,blocked)
+            root.after(100,app.watch_launcher,restore,request,blocked,usb)
             app.connect(online)
             root.mainloop()
             app.listener.join(timeout=10)

@@ -3,13 +3,47 @@ import json
 import os
 import subprocess
 import time
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+import psutil
+
 from . import transfer
 from .motion import Kinesis
-from .spectrometer import probe, Spectrometer
+from .spectrometer import Spectrometer
 from .workflow import MOTOR, DLL, identity
+
+
+def viewer_running():
+    return any((p.info["name"] or "").casefold() == "ramspecview.exe"
+               for p in psutil.process_iter(["name"]))
+
+
+@contextmanager
+def _diagnostic_session(*, recovery):
+    # OPEN already enumerates and requires exactly one module. A separate PROBE
+    # would tear down the driver just before the second initialization.
+    with ExitStack() as stack:
+        delays = () if recovery else (0.8, 1.6)
+        for attempt in range(len(delays) + 1):
+            if viewer_running():
+                raise RuntimeError("Raman Spectrum Viewer is running. Verify shutdown on site, "
+                                   "close the Viewer and select Check USB.")
+            try:
+                device = stack.enter_context(Spectrometer(DLL))
+            except RuntimeError as exc:
+                # Only retry a denied initialization, before a device handle exists.
+                if str(exc) != "Hamamatsu USB2_initialize rc=3 (usb2Err_notAccess)":
+                    raise
+                if attempt == len(delays):
+                    if recovery:
+                        raise
+                    raise RuntimeError(f"{exc}. Check USB ownership, then select Check USB.") from exc
+                time.sleep(delays[attempt])
+            else:
+                break
+        yield device
 
 
 def inspect(*, verify_shutdown=False):
@@ -27,10 +61,7 @@ Select-Object FriendlyName,InstanceId,Status,@{n='Problem';e={[string]$_.Problem
         result["windows"] = []
         result["windows_note"] = "Windows PnP query unavailable. Checking vendor APIs directly."
     try:
-        found = probe(DLL)
-        if found["count"] != 1:
-            raise RuntimeError(f"Expected one Raman module, found {found['count']}.")
-        with Spectrometer(DLL) as device:
+        with _diagnostic_session(recovery=verify_shutdown) as device:
             result["sensor"] = device.info.copy()
             identity(device.info)
             if verify_shutdown:

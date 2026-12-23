@@ -1,6 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
-title Portable Raman Launcher
+title Portable Raman - iHub and USB readiness
+if /i not "%~1"=="maintenance" echo Checking Portable Raman iHub and USB. Leave this window open until the checks finish.
 set "APP=%~dp0iHub_Raman"
 set "PY=%~dp0Portable_Raman_Environment\Scripts\python.exe"
 if not exist "%PY%" (

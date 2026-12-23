@@ -36,3 +36,6 @@
 /Raman_Figure/
 /Raman_Paper/
 /.venv/
+/Portable_Raman_Config/calibration.json
+/Portable_Raman_Reference_Data/
+/RamanSpectrumViewer_x64/
