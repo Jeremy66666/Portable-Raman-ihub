@@ -130,41 +130,81 @@ def similarity(a, b):
     return min(1., dot/norm)
 
 
-def choose(samples, *, coarse):
-    """Pick a measured, interior maximum and require a rise above both edges."""
+class FocusUnconfirmed(RuntimeError):
+    """A valid set of spectra could not establish a focus position."""
+
+
+def _interior_peak(samples, coarse):
     label = "Coarse" if coarse else "Fine"
     if len(samples) < 3 or any(b[0] <= a[0] for a,b in zip(samples,samples[1:])):
         raise RuntimeError("Focus unconfirmed. Z did not advance through the search grid.")
     eligible = [i for i, (_, s) in enumerate(samples) if s.detected]
     if not eligible:
-        raise RuntimeError(f"Focus unconfirmed. {label} scan has no supported peak above the noise threshold.")
+        raise FocusUnconfirmed(f"Focus unconfirmed. {label} scan has no supported peak above the noise threshold.")
     i = max(eligible, key=lambda j: samples[j][1].score)
     peak = samples[i][1]
     edges = (samples[0][1], samples[-1][1])
+    if i in (0, len(samples)-1) or any(s.score >= peak.score for s in edges):
+        raise FocusUnconfirmed(f"Focus unconfirmed. {label} maximum is at or tied with an edge.")
+    return i, peak, edges
+
+
+def choose(samples, *, coarse):
+    """Original contrast rule for coarse sweeps and line/grid refinement."""
+    i, peak, edges = _interior_peak(samples, coarse)
     rise = max((.12 if coarse else .05)*peak.prominence, 3*peak.noise)
-    if (i in (0,len(samples)-1) or any(s.score >= peak.score or
-            peak.prominence-s.prominence < rise for s in edges)):
-        raise RuntimeError(f"Focus unconfirmed. {label} focus at edge or curve too flat. Range unchanged.")
+    if any(peak.prominence-s.prominence < rise for s in edges):
+        raise FocusUnconfirmed("Focus unconfirmed. The focus curve is too flat.")
     if not coarse and not any(
             s.prominence >= .25*peak.prominence and similarity(peak, s) >= .5
             for s in (samples[i-1][1], samples[i+1][1])):
-        raise RuntimeError("Focus unconfirmed. No matching feature at an adjacent fine position.")
+        raise FocusUnconfirmed("Focus unconfirmed. No matching feature at an adjacent fine position.")
     return i
 
 
+def autofocus_candidate(samples):
+    """Select a fine position for an independent repeat, never a final result."""
+    i, peak, edges = _interior_peak(samples, False)
+    adjacent = (samples[i-1][1], samples[i+1][1])
+    matches = [similarity(peak, s) for s in adjacent]
+    ratios = [s.prominence / peak.prominence for s in adjacent]
+    drops = [peak.prominence - edge.prominence for edge in edges]
+    # Consistent adjacent spectra justify a repeat even on a broad focus curve.
+    # Keep endpoint heights as diagnostics only for this path.
+    supported = min(matches) >= .70 and min(ratios) >= .50 and any(s.detected for s in adjacent)
+    if supported:
+        rule = "neighbors"
+    elif (min(drops) >= max(.05 * peak.prominence, 3 * peak.noise)
+          and any(r >= .25 and m >= .5 for r, m in zip(ratios, matches))):
+        rule = "contrast"
+    else:
+        raise FocusUnconfirmed("Focus unconfirmed. Insufficient support from neighboring fine spectra.")
+    return i, dict(rule=rule, neighbor_similarity=matches, neighbor_snr=[s.snr for s in adjacent],
+                   neighbor_height_ratio=ratios, edge_drop_counts=drops,
+                   max_edge_counts=max(edge.prominence for edge in edges))
+
+
+def _consistent_refinement(coarse, fine):
+    return (fine.prominence >= MIN_RETAINED * coarse.prominence
+            and similarity(coarse, fine) >= .5)
+
+
 def check_refinement(coarse, fine):
-    if (fine.prominence < MIN_RETAINED * coarse.prominence
-            or similarity(coarse, fine) < .5):
-        raise RuntimeError("Focus unconfirmed. Coarse and fine spectra do not agree.")
+    if not _consistent_refinement(coarse, fine):
+        raise FocusUnconfirmed("Focus unconfirmed. Coarse and fine spectra do not agree.")
 
 
-def confirmation(coarse, fine, repeat):
+def confirmation(coarse, fine, repeat, *, evidence=None):
     """Use the independent frame at the selected position as the fourth metric."""
     agreement = similarity(fine, repeat)
     ratio = min(fine.prominence, repeat.prominence)/max(1., fine.prominence, repeat.prominence)
     stability = agreement * ratio
     confirmed = (repeat.detected and agreement >= .70 and ratio >= MIN_RETAINED
                  and repeat.prominence >= MIN_RETAINED * max(coarse.prominence, fine.prominence))
+    if evidence is not None and evidence["rule"] == "neighbors":
+        # Compare the fresh spectrum with the fine and coarse spectra at decision time.
+        confirmed = (confirmed and _consistent_refinement(coarse, fine)
+                     and similarity(coarse, repeat) >= .50)
     return dict(confirmed=confirmed, similarity=agreement, amplitude_ratio=ratio,
                 repeatability=stability, confirmed_score=(
                     .80 * min(fine.score, repeat.score) + 20 * stability if confirmed else None))

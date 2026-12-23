@@ -1,9 +1,11 @@
-"""Synchronous motion -> verified dark/LOW frame -> durable point -> next move."""
+"""Fixed-XY continuous LOW focus and independent point-by-point grid scans."""
+from contextlib import ExitStack
 import csv
 import json
 import math
 import os
 import random
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -155,7 +157,7 @@ class DemoSensor(DemoStage):
 
 
 def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoint=None,
-            reviewed_home=None, profile=None):
+            reviewed_home=None, profile=None, on_return=None, light=None):
     """Only trusted local code supplies a Plan. No client-selected paths/devices."""
     plan.validate()
     if profile and profile["serial"] != ID[1]:
@@ -168,12 +170,19 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
     focus_count = point_count = 0
     wanted = dict(plan.origin)
     zero = isinstance(plan, zero_focus.ZeroPlan)
+    if light is not None and (not zero or simulated or hardware is not None or light.plan is not plan
+                              or light.folder != folder or light.cancel is not cancel):
+        raise RuntimeError("Invalid continuous Auto Focus session.")
+    if zero and not simulated and hardware is None and light is None:
+        raise RuntimeError("Auto Focus requires a locally reviewed continuous Low session.")
     search_result = None
     trace = []
     home = {}
     sensor = None
     operation = "Preflight"
+    scan_error = shutdown_error = focus_note = None
     last_position = None
+    last_feedback = None
 
     def wait(duration=0.):
         if cancel.wait(duration):
@@ -184,7 +193,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                 raise InterruptedError("Cancelled. No further actions scheduled.")
 
     def read_position(previous=None):
-        nonlocal last_position
+        nonlocal last_position, last_feedback
         rows = stage.check_ready()
         actual = {a:rows[a]["mm"] for a in AXES}
         if zero:
@@ -194,23 +203,29 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                 if not at_z_home(rows["Z"]):
                     raise RuntimeError("Z moved from its confirmed Home position before the search.")
             elif not 0 <= actual["Z"] <= plan.maximum:
-                raise RuntimeError("Z outside the reviewed search interval.")
+                raise RuntimeError(f"Z read {actual['Z']:.8f} mm outside 0–{plan.maximum:g} mm.")
         if any(abs(actual[a]-wanted[a]) > .0011 for a in AXES):
             raise RuntimeError("Position outside tolerance. Scan stopped.")
         if previous is not None and any(abs(actual[a]-previous[a])*COUNTS_PER_MM > 5.0001 for a in AXES):
             raise RuntimeError("Position changed during capture. Scan stopped.")
+        if light is not None and light.worker is not None and not light.end.is_set():
+            light.observe(rows)
         last_position = actual
+        last_feedback = rows, time.monotonic()
         return actual
 
     def move(axis, target):
         nonlocal operation
         operation = f"Move {axis} to {target:.5f} mm"
         wait()
-        if zero and (axis != "Z" or not 0 <= target <= plan.maximum):
+        if zero and (axis != "Z" or not 0 <= target <= plan.last_target_mm):
             raise RuntimeError("Command outside the approved Z-only plan.")
         read_position()
         if abs(wanted[axis]-target) > 1e-8:
-            stage.move(axis, target)
+            if light is not None and light.worker is not None and not light.end.is_set():
+                stage.move(axis, target, progress=light.observe, abort=light.end)
+            else:
+                stage.move(axis, target)
             wanted[axis] = target
         wait(.015 if simulated else .15)
         read_position()
@@ -222,9 +237,18 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         if zero and position["Z"] < 0:
             raise RuntimeError("Negative Z readback before exposure. Scan stopped.")
         operation = f"LOW {phase} at Z {position['Z']:.5f} mm"
-        raw = sensor.capture(dark=False)
+        if light is not None:
+            def poll():
+                read_position(position)
+                if light.worker is None:
+                    light.observe(last_feedback[0])
+            raw = light.capture(sensor, device, poll)
+            if phase == "point":
+                light.end.set()
+        else:
+            raw = sensor.capture(dark=False)
         read_position(position)
-        if not simulated and focus_count == 0 and point_count == 0:
+        if light is None and not simulated and focus_count == 0 and point_count == 0:
             report(message="First LOW frame received. SDK enable readback 1, then 0 after capture. Laser OFF readback verified.")
         if max(raw) >= sensor.info["saturation"]:
             raise RuntimeError("Spectrum saturated. Scan stopped.")
@@ -241,15 +265,22 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                     focus_mode=focus.MODE, algorithm=focus.VERSION, focus_metrics=metrics,
                     shift_offset_cm_1=offset,
                     peaks=[dict(asdict(peak), shift=peak.shift+offset) for peak in measured.peaks])
-        if not simulated:
+        if light is not None:
+            data.update(illumination="continuous_low", power_code=1, integration_ms=100,
+                        stream_frame=light.count, sdk_enabled_during_capture=True,
+                        optical_output_verified=False)
+        elif not simulated:
             data["laser_steps"] = sensor.last_steps
         if phase == "point":
             coarse_peak, fine_peak = comparison
-            check = focus.confirmation(coarse_peak, fine_peak, measured)
+            selection = search_result["fine_selection"] if zero else None
+            if zero:
+                data["fine_selection"] = selection
+            check = focus.confirmation(coarse_peak, fine_peak, measured, evidence=selection)
             data["confirmation"] = check
             if not check["confirmed"]:
                 save(folder/"rejected_repeat.json", data)
-                raise RuntimeError("Focus unconfirmed. Repeat signal is weak or the spectral features changed.")
+                raise focus.FocusUnconfirmed("Focus unconfirmed. The independent repeat did not support the candidate.")
             point_count += 1
             name = f"point_{point_count:04d}.json"
         else:
@@ -278,8 +309,9 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         else:
             stage = (Kinesis(MOTOR, {"Z": (0., plan.maximum)}, cancel, locked_xy=plan.locked_xy)
                      if zero else Kinesis(MOTOR, plan.limits, cancel))
-            sensor = Spectrometer(DLL, cancel.is_set)
-        with stage, sensor:
+            sensor = Spectrometer(DLL, light.stopping if light is not None else cancel.is_set)
+        with stage, ExitStack() as device:
+            device.enter_context(sensor)
             if not simulated:
                 identity(sensor.info)
                 if not zero:
@@ -318,12 +350,34 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             for x,y in plan.grid():
                 wait()
                 if zero:
-                    search_result, coarse_peak, fine_peak = zero_focus.search(plan, move, shot, report)
-                    confirmed, repeat = shot("point", comparison=(coarse_peak, fine_peak))
-                    search_result.update(confirmed_z_mm=confirmed, repeat_score=repeat.score,
-                                         repeat_peak_cm_1=trace[-1]["strongest_cm_1"], repeat_snr=repeat.snr,
-                                         repeatability=trace[-1]["repeatability"],
-                                         confirmed_score=trace[-1]["confirmed_score"])
+                    try:
+                        search_result, coarse_peak, fine_peak = zero_focus.search(plan, move, shot, report)
+                        confirmed, repeat = shot("point", comparison=(coarse_peak, fine_peak))
+                        search_result.update(confirmed_z_mm=confirmed, repeat_score=repeat.score,
+                                             repeat_peak_cm_1=trace[-1]["strongest_cm_1"], repeat_snr=repeat.snr,
+                                             repeatability=trace[-1]["repeatability"],
+                                             confirmed_score=trace[-1]["confirmed_score"])
+                    except focus.FocusUnconfirmed as outcome:
+                        focus_note = str(outcome)
+                        raise
+                    except Exception as error:
+                        scan_error = str(error) or type(error).__name__
+                        raise
+                    finally:
+                        if light is not None:
+                            # Shut down before logging. A second failure must not
+                            # erase the reason we stopped the original operation.
+                            try:
+                                light.shutdown(sensor)
+                            except Exception as failure:
+                                shutdown_error = str(failure) or type(failure).__name__
+                                if scan_error:
+                                    raise RuntimeError(f"{shutdown_error} Original failure during "
+                                                       f"{operation}: {scan_error}") from failure
+                                operation = "Auto Focus shutdown"
+                                raise
+                    if light is not None:
+                        search_result["illumination"] = light.record
                     move("Z", 0.)
                     returned = read_position()["Z"]
                     search_result["returned_z_mm"] = returned
@@ -358,6 +412,9 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                 move("Z",plan.clearance)
                 report(message=f"Focus confirmed at Z {center:.5f} mm. Returned to clearance Z {plan.clearance:.5f} mm.")
         wait()
+        # Use the verified return position after both devices close, never the best-focus point.
+        if on_return is not None and not simulated and last_feedback is not None:
+            on_return(*last_feedback)
         operation = "Export"
         report(message="Devices released. Writing spectra.csv.")
         if zero:
@@ -390,12 +447,39 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
              **({"zero_search":search_result} if zero else {})))
         return search_result
     except Exception as exc:
+        inconclusive = (isinstance(exc, focus.FocusUnconfirmed) and light is not None
+                        and light.record.get("off_verified") is True and not light.marker.exists()
+                        and not cancel.is_set() and not shutdown_error)
         if not simulated:
-            report(message=f"Stopped during {operation}. No further motion or acquisition.")
+            if light is not None:
+                coarse_saved = sum(t["phase"] == "coarse" for t in trace)
+                fine_saved = sum(t["phase"] == "fine" for t in trace)
+                repeat_saved = point_count + int((folder/"rejected_repeat.json").is_file())
+                if focus_note and not inconclusive:
+                    report(message=focus_note)
+                if not focus_note or scan_error or shutdown_error:
+                    report(message=f"Saved {coarse_saved}/{plan.intervals+1} coarse, "
+                                   f"{fine_saved}/11 fine and {repeat_saved}/1 repeat. No return or upload scheduled."
+                                   + (f" Scan error during {operation}: {scan_error}" if scan_error else ""))
+            else:
+                report(message=f"Stopped during {operation}. No further motion or acquisition.")
         cancelled = cancel.is_set() and (isinstance(exc, InterruptedError) or
             (isinstance(exc, MotionError) and str(exc) in ("Motion cancelled.", "Motor operation canceled.")))
-        save(folder/"incomplete.json", dict(status="STOPPED" if cancelled else "FAILED",
+        status = "FOCUS_UNCONFIRMED" if inconclusive else ("STOPPED" if cancelled else "FAILED")
+        save(folder/"incomplete.json", dict(status=status,
              simulated=simulated, utc=timestamp(), reason=str(exc), plan=asdict(plan),
              operation=operation, last_verified_mm=last_position, home_z=home,
+             **({"illumination": light.record, "shutdown_error": shutdown_error,
+                 "scan_error": scan_error or (None if shutdown_error or inconclusive else str(exc)),
+                 "focus_note": focus_note, "fine_candidate": search_result,
+                 "last_target_mm": plan.last_target_mm,
+                 "coarse_planned": plan.intervals + 1,
+                 "coarse_saved": coarse_saved, "fine_saved": fine_saved,
+                 "repeat_saved": repeat_saved,
+                 "repeat_evidence": next((r for r in trace if r["phase"] == "point"), None),
+                 "unchecked_repeat": (folder/"unchecked_repeat.json").is_file(),
+                 "best_coarse_candidate": max(
+                     (t for t in trace if t["phase"] == "coarse" and t["detected"]),
+                     key=lambda t: t["score"], default=None)} if light is not None else {}),
              laser_steps=getattr(sensor, "last_steps", [])))
         raise

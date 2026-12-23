@@ -46,18 +46,15 @@ class HomeXYZ:
                     or row["homed"] != (a in settled or expected[1])
                     or (a in settled and (abs(row["counts"]) > POSITION_TOLERANCE
                                           or not bounds[0] <= row["counts"] <= bounds[1]))):
-                raise ValueError(f"Home XYZ blocked. Check {a} position and reference.")
+                target = settled.get(a, expected[0])
+                homed = a in settled or expected[1]
+                issues = " ".join(i for i in row["issues"] if i not in allowed)
+                raise ValueError(f"Home XYZ blocked on {a}. Expected {target} counts, homed={homed}. "
+                                 f"Read {row['counts']} counts, homed={row['homed']}, moving={row['moving']}. "
+                                 f"{issues}".rstrip())
 
     def confirmation(self):
-        return ("Home X → Y → Z, one axis at a time?\n"
-                "All three axes will physically seek Home, including axes already at zero.\n"
-                "Each axis must finish and settle before the next can start. "
-                "Home can cross the Min and Max settings and cover the full travel.\n\n"
-                "I verified on site that any switch faults or unexpected motion after Stop were investigated and resolved.\n"
-                "I verified laser shutdown, the home directions and this order on site. "
-                "The sample, probe and cables are clear through each full path, "
-                "including lateral motion at the current Z. The hardware stop is accessible.\n\n"
-                "If a different order is needed, cancel and use the individual Home buttons.")
+        return "X → Y → Z   ·   Full travel beyond manual limits   ·   Verify laser off and hardware stop ready"
 
 
 @dataclass(frozen=True)
@@ -103,22 +100,12 @@ class ManualCommand:
             raise ValueError("The target matches the current encoder count. No motion requested.")
 
     def confirmation(self):
-        heading = f"Physical {self.axis} axis   ·   KDC101   ·   S/N {SERIALS[self.axis]}"
+        heading = f"{self.axis} · {SERIALS[self.axis]}"
         if self.action == "home":
-            detail = (f"Home {self.axis} using the controller's reference switch?\n"
-                      "This can move the stage over its full travel.\n"
-                      "The Min and Max fields do not limit a home cycle.\n\n"
-                      "I verified the home direction, controller settings and full path.")
-        else:
-            target = round(self.target_mm * COUNTS_PER_MM)
-            detail = (f"Move {self.axis} from {self.expected_counts / COUNTS_PER_MM:.5f} "
-                      f"to {target / COUNTS_PER_MM:.5f} mm?\n"
-                      f"Encoder   {self.expected_counts:,} → {target:,} counts\n"
-                      f"Safe range   {self.limits[0]:g} to {self.limits[1]:g} mm\n\n"
-                      f"I verified {COUNTS_PER_MM:,} counts/mm for this stage and checked "
-                      "the entire path, including backlash.")
-        return (f"{heading}\n\n{detail}\n"
-                "The laser is off, the sample and optics are clear, and the hardware stop is accessible.")
+            return f"{heading}   ·   Full travel beyond manual limits   ·   Verify laser off and hardware stop ready"
+        target = round(self.target_mm * COUNTS_PER_MM)
+        return (f"{heading}   ·   {self.expected_counts / COUNTS_PER_MM:.5f} → {target / COUNTS_PER_MM:.5f} mm"
+                f"   ·   {self.expected_counts:,} → {target:,} counts   ·   Limits {self.limits[0]:g}–{self.limits[1]:g} mm")
 
 
 def prepare(axis, action, rows, step="", target="", low="", high=""):

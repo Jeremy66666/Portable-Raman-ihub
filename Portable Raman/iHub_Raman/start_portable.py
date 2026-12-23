@@ -62,11 +62,13 @@ def wait_for_viewer():
     time.sleep(1)
 
 
-def start_controller(*, wait_for_usb=False):
+def start_controller(*, usb_mode):
+    """Only the explicit diagnostic command waits for a fresh USB result."""
+    verify = usb_mode == "verify"
     with Signal(ONLINE, manual=True) as online, usb_signals() as (request, ack, done, ok):
         child = None
         started = None
-        if not wait_for_usb:
+        if verify:
             request.set(False)
             ack.set(False)
             done.set(False)
@@ -76,15 +78,16 @@ def start_controller(*, wait_for_usb=False):
             with Signal(RESTORE) as restore:
                 restore.set()
         else:
-            report("Opening the controller without USB access..." if wait_for_usb else
-                   "Opening the Raman controller and checking USB status...")
-            flags = ["--wait-for-usb" if wait_for_usb else "--launcher-check"]
+            # With no flag the desktop runs its own background check, subject to its fault lock.
+            flags = {"auto": [], "skip": ["--wait-for-usb"], "verify": ["--launcher-check"]}[usb_mode]
+            report("Opening the controller without USB access..." if usb_mode == "skip" else
+                   "Opening the Raman controller...")
             started = time.time()
             online.set(False)
             with LOG.open("ab") as log:
                 child = background([APP, "-E", "-s", "-B", "-X", "utf8", ROOT / "station.py", *flags],
                                    stderr=log)
-        if not wait_for_usb:
+        if verify:
             report("Waiting for a fresh USB check from the controller...")
             request.set()
         try:
@@ -96,7 +99,7 @@ def start_controller(*, wait_for_usb=False):
                     raise RuntimeError("The controller has not connected to the Portable Raman broker. "
                                        "Check its status bar and the Docker services.")
             report("Raman controller connected to its own broker.")
-            if not wait_for_usb:
+            if verify:
                 if not ack.wait(12000):
                     raise RuntimeError("No response to this USB request. Check the controller window.")
                 deadline = time.monotonic() + 75
@@ -109,7 +112,7 @@ def start_controller(*, wait_for_usb=False):
                 report("USB 4/4 verified. C15471 SDK readback OFF. X, Y and Z stationary.")
             return started
         finally:
-            if not wait_for_usb:
+            if verify:
                 request.set(False)
 
 
@@ -117,9 +120,19 @@ def launch(browser=True, *, maintenance=False):
     with unique(LAUNCHER) as first:
         if not first:
             raise RuntimeError("A Portable Raman start or stop is already in progress.")
+        # Reopening iHub must not initiate USB access, even if the window closes during startup.
+        if maintenance:
+            usb_mode = "skip"
+        elif not browser:
+            usb_mode = "verify"
+        elif running() or viewer_running():
+            usb_mode = "skip"
+        else:
+            usb_mode = "auto"
         ensure_services(report)
-        if not maintenance:
+        if usb_mode == "verify":
             wait_for_viewer()
+        if not maintenance:
             try:
                 ready = ensure_globus()
             except (OSError, psutil.Error):
@@ -128,19 +141,19 @@ def launch(browser=True, *, maintenance=False):
                    "Globus Connect Personal unavailable. Check it before uploading.")
         with local_session() as hub:
             ensure_subscription(hub, report)
-            started = start_controller(wait_for_usb=maintenance)
+            started = start_controller(usb_mode=usb_mode)
             wait_online(hub, report, started=started)
         with Signal(ONLINE, manual=True) as online:
             if not running() or not online.wait():
                 raise RuntimeError("The controller disconnected during startup. Check the station.")
         if browser and not maintenance:
-            report("Opening the portable_Raman project...")
+            report("Opening Portable Raman in iHub. Check device readiness separately in the controller.")
             os.startfile(PROJECT)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--no-browser", action="store_true", help="Start without opening a browser tab.")
+    parser.add_argument("--no-browser", action="store_true", help="Require a fresh USB check without opening a browser tab.")
     parser.add_argument("--maintenance", action="store_true", help="Check the live broker and UI without automatic USB, Globus or browser startup.")
     args = parser.parse_args()
     try:

@@ -69,11 +69,25 @@ class LauncherTests(unittest.TestCase):
         self.subscribe.assert_called_once_with(self.hub, self.report)
         self.wait_online.assert_called_once_with(self.hub, self.report, started=None)
         self.restore.set.assert_called_once_with()
-        self.assertEqual(self.request.set.call_args_list, [call(False), call(), call(False)])
-        self.ack.wait.assert_called_once()
-        self.done.wait.assert_called_once()
-        self.ok.wait.assert_called_once()
         self.spawn.assert_not_called()
+        for event in (self.request, self.ack, self.done, self.ok):
+            self.assertEqual(event.mock_calls, [])
+
+    def test_new_window_owns_its_background_check(self):
+        self.active.side_effect = [False, False, True]
+        launcher.launch()
+        self.assertEqual(self.spawn.call_args.args[0][-1], launcher.ROOT / "station.py")
+        self.request.set.assert_not_called()
+        self.wait_online.assert_called_once()
+        self.browse.assert_called_once_with(desktop.PROJECT)
+
+    def test_viewer_allows_web_access_without_usb(self):
+        self.viewer.return_value = True
+        self.active.side_effect = [False, False, True]
+        launcher.launch()
+        self.assertEqual(self.spawn.call_args.args[0][-1], "--wait-for-usb")
+        self.request.set.assert_not_called()
+        self.browse.assert_called_once_with(desktop.PROJECT)
 
     def test_start_without_browser(self):
         self.active.side_effect = [False, True]
@@ -122,10 +136,10 @@ class LauncherTests(unittest.TestCase):
                 launcher.launch()
         self.browse.assert_not_called()
 
-    def test_usb_failure_clears_request_without_opening_browser(self):
+    def test_explicit_diagnostic_requires_usb_and_clears_request(self):
         self.ok.wait.return_value = False
         with self.assertRaisesRegex(RuntimeError, "USB readiness not confirmed"):
-            launcher.launch()
+            launcher.launch(browser=False)
         self.assertEqual(self.request.set.call_args_list, [call(False), call(), call(False)])
         self.wait_online.assert_not_called()
         self.browse.assert_not_called()

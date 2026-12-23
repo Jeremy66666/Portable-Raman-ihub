@@ -105,7 +105,7 @@ def manual_laser(folder: Path, expected, deadline, cancel, power, ui_alive, enab
     record = dict(operation=f"Manual {power.name} laser", simulated=False,
                   optical_output_verified=False, reviewed_counts=expected, **power.metadata,
                   mode="manual_xyz", motor_commands=False, integration_ms=frames.integration_ms,
-                  monitor_session=frames.monitor_session)
+                  monitor_session=False)
     rejected_rows = None
     def log_rejection():
         if rejected_rows is not None:
@@ -144,6 +144,10 @@ def manual_laser(folder: Path, expected, deadline, cancel, power, ui_alive, enab
             def notify():
                 record["enabled_readback_utc"] = timestamp()
                 enabled()
+            # A cancelled USB open must not create an unresolved emission marker.
+            # The stream checks again after the marker, before the first ON command.
+            if cancel.is_set() or not ui_alive():
+                raise InterruptedError("Manual start cancelled before enable.")
             # A crash must leave an unresolved session, even before the first ON readback.
             save(folder.parent / "manual_pending.json", dict(session_id=folder.name,
                  utc=timestamp(), **power.metadata))

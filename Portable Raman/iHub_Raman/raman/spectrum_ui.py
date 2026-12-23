@@ -170,6 +170,7 @@ def calibration_dialog(app):
 
     def capture():
         try:
+            preview()
             reviewed=ctl.reference_ready(Power.LOW)
             opened=time.monotonic()
             if not messagebox.askokcancel("Confirm one Low reference",
@@ -225,7 +226,11 @@ def calibration_dialog(app):
             except (OSError, ValueError, RuntimeError) as exc:
                 result.config(text=str(exc))
 
-    ttk.Button(buttons,text="Capture Reference...",command=capture).pack(side="left")
+    def request_reference():
+        if app.pending_review is None:
+            result.config(text="Checking USB before reference capture. Close to cancel.")
+            app.safe(lambda:app.before_operation(capture,owner=win))
+    ttk.Button(buttons,text="Capture Reference...",command=request_reference).pack(side="left")
     ttk.Button(buttons,text="Viewer CSV...",command=select_viewer).pack(side="left",padx=7)
     fit_check.config(command=preview)
     ttk.Button(actions,text="Reset to 785 nm",command=reset).pack(side="left")

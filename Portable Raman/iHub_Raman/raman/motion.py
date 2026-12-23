@@ -67,6 +67,9 @@ class _HomeFeedback:
         self.saw_seek = False
         self.contact_counts = self.highest = self.clear_count = None
         self.return_interrupted = False
+        self.saw_return = False
+        self.recontacts = 0
+        self.idle_position = None
         self.released = False
 
     def note(self, phase, row=None):
@@ -105,6 +108,17 @@ class _HomeFeedback:
         if seeking and bits & 0x200 and not row["homed"]:
             self.saw_seek = True
         returning = seeking and (bits & 0x2F0) == 0x220 and not row["homed"]
+        if returning and self.contact_counts is not None and count > self.contact_counts + 5:
+            self.saw_return = True
+        # KDC101 can drop both motion bits at the switch before the offset
+        # move. Only Homed ends this command. An idle poll is not Stopped.
+        idle = seeking and not row["moving"] and not row["homed"]
+        if not idle or not self.saw_return:
+            self.idle_position = None
+        elif self.idle_position is None:
+            self.idle_position = count
+        elif abs(count - self.idle_position) > 5:
+            self.return_interrupted = True
         if bits & 3:
             if (not seeking or not self.saw_seek or row["homed"] or self.released
                     or (bits & 3) != HOME_CONTACT):
@@ -119,24 +133,27 @@ class _HomeFeedback:
                     or count - self.contact_counts >= Z_HOME_PROFILE["home_offset"]):
                 self.note("rejected", row)
                 raise MotionError(f"Unexpected {axis} travel with the Home switch active.")
-            if self.clear_count is not None:
-                # The reference can toggle during one continuous KDC101 return.
-                # Allow only the same input, profile and increasing encoder path.
+            if self.clear_count is not None or self.recontacts:
+                # Repeated samples at the same edge do not extend the travel
+                # budget. Reject reversals, other inputs and changed settings.
                 cfg = row["controller_configuration"]
-                if (not returning or self.return_interrupted or count <= self.highest + 5
+                at_edge = (self.saw_return and abs(count - self.highest) <= 5
+                           and (self.clear_count is None or abs(count - self.clear_count) <= 5))
+                advancing = returning and (self.clear_count is None or count > self.highest + 5)
+                expected = advancing or (at_edge and (idle or returning))
+                if (self.return_interrupted or not expected
                         or row["serial"] != SERIALS[axis] or row["faults"] or not row["enabled"]
                         or software_limit_blocks(row) or "error" in cfg
                         or any(cfg.get(k) != v for k, v in Z_HOME_PROFILE.items())):
                     self.note("rejected", row)
-                    if not row["moving"] and abs(count - self.clear_count) <= 5:
-                        self.summary["idle_recontact"] = dict(last_clear_counts=self.clear_count,
-                                                               active_counts=count)
-                        raise MotionError(f"{axis} Home switch active again before Homed. "
-                                          f"Controller reports idle ({self.clear_count} to {count} counts). "
-                                          "Inspect the switch, cable and stage before retrying.")
-                    raise MotionError(f"Unexpected {axis} limit contact outside a continuous Home return "
+                    raise MotionError(f"Unexpected {axis} Home switch or return feedback "
                                       f"({count} counts, flags 0x{bits:08X}).")
-                self.summary["reference_recontacts"] = self.summary.get("reference_recontacts", 0) + 1
+                if self.clear_count is not None:
+                    self.recontacts += 1
+                    self.summary["reference_recontacts"] = self.recontacts
+                    if idle:
+                        self.summary["idle_recontact"] = dict(last_clear_counts=self.clear_count,
+                                                              active_counts=count)
             self.highest = max(self.highest, count)
             self.clear_count = None
         elif self.contact_counts is not None and not self.released:
@@ -146,7 +163,7 @@ class _HomeFeedback:
                 self.released = True
                 self.summary["reference_release_verified"] = True
             else:
-                if not returning or count < self.highest - 5:
+                if not (returning or idle) or count < self.highest - 5:
                     self.return_interrupted = True
                 self.clear_count = count
                 self.highest = max(self.highest, count)
@@ -160,6 +177,7 @@ class _StopFeedback:
         self.sent = sent
         self.first_idle = None
         self.resumed = False
+        self.motion_observed = False
         self.idle_switch_changes = 0
         self.invalidate()
 
@@ -177,6 +195,7 @@ class _StopFeedback:
         if self.first_idle is not None and (moving or abs(counts - self.first_idle) > 5):
             self.resumed = True
         if moving:
+            self.motion_observed = True
             self.invalidate()
             return
         if self.first_idle is None:
@@ -235,6 +254,19 @@ def software_limits(rows):
     return [a for a in SERIALS if software_limit_blocks(rows.get(a, {}))]
 
 
+def _valid_home_start_z(count):
+    """Absolute cap on a pre-Home reading, independent of the later Z search."""
+    return type(count) is int and 0 <= count <= LEGACY_MAX_MM["Z"] * COUNTS_PER_MM
+
+
+def _inside_host_limits(axis, count, limits, *, reviewed_z=None):
+    lo, hi = limits
+    if lo <= count / COUNTS_PER_MM <= hi:
+        return True
+    # Only the initial stationary snapshot can match a reviewed Z above the scan stop.
+    return axis == "Z" and count == reviewed_z and _valid_home_start_z(count)
+
+
 def home_snapshot(rows, *, from_zero):
     """Bind the local review to actual encoder readings and the Z home settings."""
     if set(rows) != set(SERIALS):
@@ -258,6 +290,8 @@ def home_snapshot(rows, *, from_zero):
     if ("error" in cfg or any(cfg.get(k) != v for k, v in Z_HOME_PROFILE.items())
             or not z["stage_min_counts"] <= 0 <= z["stage_max_counts"]):
         raise MotionError("The Z home profile or controller limits differ from the station setup.")
+    if from_zero and not (_valid_home_start_z(z["counts"]) or at_z_home(z)):
+        raise MotionError("Z is outside the allowed starting range for Home. Check the stage and reference.")
     if from_zero and z["backlash_counts"]:
         raise MotionError("Z backlash compensation could cross zero. Search blocked.")
     return dict(counts={a: rows[a]["counts"] for a in SERIALS}, z_homed=z["homed"],
@@ -502,7 +536,7 @@ class Kinesis:
     def __exit__(self, *args):
         self.close()
 
-    def _read(self, axis, serial):
+    def _read(self, axis, serial, *, reviewed_z=None):
         dll = self._dll
         age = c.c_int64()
         if (not dll.CC_TimeSinceLastMsgReceived(serial, c.byref(age))
@@ -597,7 +631,8 @@ class Kinesis:
                 issues.append("Z backlash compensation could cross zero.")
             if configured and not low / COUNTS_PER_MM <= lo < hi <= high / COUNTS_PER_MM:
                 issues.append("Software limits exceed the controller travel limits.")
-            if not lo <= check_count / COUNTS_PER_MM <= hi:
+            if not _inside_host_limits(axis, check_count, (lo, hi),
+                                       reviewed_z=reviewed_z if self._locked else None):
                 issues.append("Current position is outside the safe travel limits.")
         return dict(**feedback, counts=count, mm=count / COUNTS_PER_MM,
                     homed=homed, enabled=enabled, moving=moving,
@@ -611,9 +646,13 @@ class Kinesis:
                     ready=not (moving or issues or self._fault), issues=issues, faults=faults, age_ms=age.value)
 
     def status(self):
+        return self._status()
+
+    def _status(self, *, reviewed_z=None):
         if self._models.keys() != SERIALS.keys():
             raise MotionError("Connect all three axes first.")
-        return {axis: self._read(axis, serial) for axis, serial in self._opened.items()}
+        return {axis: self._read(axis, serial, reviewed_z=reviewed_z)
+                for axis, serial in self._opened.items()}
 
     def positions(self):
         return {a: row["mm"] for a, row in self.status().items()}
@@ -628,7 +667,9 @@ class Kinesis:
             rows = self.status()
         for axis, row in rows.items():
             if row["issues"]:
-                raise MotionError(axis + " axis. " + " ".join(row["issues"]))
+                detail = (f" Read {row['counts']} counts ({row['mm']:.8f} mm), "
+                          f"flags 0x{row['status_bits']:08X}." if self._locked else "")
+                raise MotionError(axis + " axis. " + " ".join(row["issues"]) + detail)
             if active is None and row["age_ms"] >= 2 * POLL_MS:
                 raise MotionError(f"The {axis} controller feedback is stale.")
             if row["moving"] and axis != active:
@@ -814,6 +855,7 @@ class Kinesis:
         self.xyz_traces = {}
         self._wait()
         initial = self.status()
+        self.xyz_initial = initial
         reviewed.validate(initial)
         for a, serial in self._opened.items():
             if not self._dll.CC_CanHome(serial):
@@ -877,6 +919,7 @@ class Kinesis:
         sent = time.monotonic()
         latest = {}
         feedback = {a: _StopFeedback(sent) for a in SERIALS}
+        stopped, queue_errors = set(), {}
         # X once paused and resumed 404 ms after Stop. Never exit early.
         for _ in range(20):
             if time.monotonic() - sent >= 2.0:
@@ -893,11 +936,24 @@ class Kinesis:
                     latest[axis] = f"{counts} counts, flags 0x{bits:08X}, age {age} ms"
                     if row["faults"] or not row["enabled"] or software_limit_blocks(row):
                         feedback[axis].invalidate()
-                        continue
-                    feedback[axis].observe(read_at, age, counts, row["moving"], bits & 3)
+                    else:
+                        feedback[axis].observe(read_at, age, counts, row["moving"], bits & 3)
                 except Exception as error:
                     latest[axis] = str(error)
                     feedback[axis].invalidate()
+                # A late Homed cannot turn an aborted operation into success.
+                # Log the controller response separately from encoder evidence.
+                if axis in attempted and axis not in queue_errors:
+                    try:
+                        for mt, mi, data in self._messages(self._opened[axis]):
+                            if (mt, mi) == (2, 2):
+                                stopped.add(axis)
+                            trace = traces.get(axis)
+                            if trace is not None and (mt == 2 or (mt, mi) in ((0, 3), (0, 4), (0, 5), (3, 0))):
+                                trace.note(f"after stop event ({mt},{mi}) data={data}")
+                    except Exception as error:
+                        queue_errors[axis] = str(error)
+                        problems.append(f"{axis} Stop event check failed ({error}).")
         for axis, state in feedback.items():
             trace = traces.get(axis)
             if trace is not None:
@@ -906,6 +962,8 @@ class Kinesis:
                 trace.summary["stop_feedback"] = dict(
                     stationary=state.stationary, distinct_readings=state.count,
                     idle_switch_changes=state.idle_switch_changes,
+                    motion_observed=state.motion_observed, stopped_event=axis in stopped,
+                    event_error=queue_errors.get(axis),
                     resumed=state.resumed, contacts=state.contacts, last=latest.get(axis))
             if state.resumed:
                 problems.append(f"{axis} motion detected after an apparent stop. Do not retry.")
@@ -927,7 +985,8 @@ class Kinesis:
             raise MotionError("The Z controller cannot home.")
         self._z_home_window = bool(self._locked)
         try:
-            initial = self.status()
+            # No scan motion here. Re-read the exact approved start with the laser off.
+            initial = self._status(reviewed_z=reviewed["counts"]["Z"]) if self._locked else self.status()
         finally:
             self._z_home_window = False
         if home_snapshot(initial, from_zero=bool(self._locked)) != reviewed:
@@ -1030,34 +1089,42 @@ class Kinesis:
         return self._execute(axis, target, check, progress=progress,
                              tolerance=min(POSITION_TOLERANCE, distance - 1))
 
-    def _completed(self, serial, expected_id=1, *, home_trace=None):
+    def _messages(self, serial):
+        """Read the pending batch without losing a Stop behind a Homed event."""
         dll = self._dll
+        size = dll.CC_MessageQueueSize(serial)
+        if not 0 <= size <= 64:
+            raise MotionError(f"Invalid controller queue size ({size}).")
         mt, mi, data = c.c_uint16(), c.c_uint16(), c.c_uint32()
-        done = False
-        for _ in range(min(64, dll.CC_MessageQueueSize(serial))):
+        for _ in range(size):
             if not dll.CC_GetNextMessage(serial, c.byref(mt), c.byref(mi), c.byref(data)):
-                break
+                raise MotionError("Could not read the controller event queue.")
+            yield mt.value, mi.value, data.value
+
+    def _completed(self, serial, expected_id=1, *, home_trace=None):
+        done = False
+        for mt, mi, data in self._messages(serial):
             if home_trace is not None:
                 # Kinesis GenericMotor: Homed=0, Moved=1, Stopped=2,
                 # LimitUpdated=3. The last is a notification during Home.
                 # Keep consuming this batch, including any stop after Homed.
-                if (mt.value, mi.value) in ((0, 3), (0, 4), (0, 5), (3, 0)):
-                    raise MotionError(f"Device error or reset during Home ({mt.value},{mi.value}).")
-                if mt.value == 2:
-                    home_trace.note(f"motor ({mt.value},{mi.value}) data={data.value}")
-                    if expected_id == 0 and mi.value == 3:
+                if (mt, mi) in ((0, 3), (0, 4), (0, 5), (3, 0)):
+                    raise MotionError(f"Device error or reset during Home ({mt},{mi}).")
+                if mt == 2:
+                    home_trace.note(f"motor ({mt},{mi}) data={data}")
+                    if expected_id == 0 and mi == 3:
                         home_trace.summary["limit_updated"] = True
                         continue
-            if mt.value == 2:
-                if mi.value == expected_id:
+            if mt == 2:
+                if mi == expected_id:
                     done = True
                     if home_trace is not None and not home_trace.summary["completion_received"]:
                         home_trace.note("Homed (2,0)")
-                elif mi.value in (0, 1, 2, 3):
-                    raise MotionError(f"Unexpected motor message (2,{mi.value}). Move interrupted.")
+                elif mi in (0, 1, 2, 3):
+                    raise MotionError(f"Unexpected motor message (2,{mi}). Move interrupted.")
         return done
 
-    def move(self, axis, mm):
+    def move(self, axis, mm, *, progress=None, abort=None):
         """Move one axis absolutely. Return measured mm only after confirmed arrival."""
         if axis not in SERIALS:
             raise MotionError("Unknown axis.")
@@ -1068,11 +1135,11 @@ class Kinesis:
         target = _target_counts(axis, row, mm, self._limits[axis])
         if target == row["counts"]:
             return row["mm"]
-        return self._execute(axis, target, self._check)[axis]["mm"]
+        return self._execute(axis, target, self._check, progress=progress, abort=abort)[axis]["mm"]
 
     def _execute(self, axis, target, check, *, home=False, progress=None,
                  tolerance=POSITION_TOLERANCE, timeout=None, trace=None, watch_settle=None,
-                 stop_peers=None):
+                 stop_peers=None, abort=None):
         """Issue one command and require both a matching event and position feedback."""
         serial = self._opened[axis]
         if home and stop_peers is not None:
@@ -1134,6 +1201,8 @@ class Kinesis:
                 progress(rows)
             return rows
         except BaseException as failure:
+            if abort is not None:
+                abort.set()  # signal the separate focus stream before waiting for motor cleanup
             self._fault = True
             if home:
                 traces = self.xyz_traces if stop_peers is not None else {axis: trace}

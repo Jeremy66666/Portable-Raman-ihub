@@ -81,6 +81,8 @@ class _Bridge:
         dll = Path(dll).resolve(strict=True)
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         self._messages = Queue()
+        self.last_stage = "opening SDK"
+        self.timed_out = False
         self.steps = []
         self._proc = subprocess.Popen(
             [str(shell), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _HOST],
@@ -125,13 +127,19 @@ class _Bridge:
                 continue
             if line is None:
                 raise RuntimeError("The Hamamatsu SDK process exited. " + " ".join(diagnostics)[-1500:])
+            # Progress is never an acknowledgment and cannot extend a deadline.
+            if line.startswith("RAMAN_WAIT "):
+                self.last_stage = line.split(" ", 1)[1]
+                continue
             if not line.startswith("RAMAN "):
                 diagnostics.append(line)
                 continue
             message = json.loads(line[6:])
             if "steps" in message:
+                self.last_stage = "SDK response received"
                 self.steps = message.get("steps") or []
             elif message.get("manual_on") is True:
+                self.last_stage = "capture in progress" if message.get("capturing") else "between captures"
                 self.steps = ["Live SDK heartbeat. Shutdown not yet confirmed."]
             if "error" in message:
                 if message.get("laser_off") is True:
@@ -149,7 +157,8 @@ class _Bridge:
                 raise InterruptedError("Acquisition stopped.")
             return message
         self.stop()
-        raise TimeoutError("The Hamamatsu SDK timed out.")
+        self.timed_out = True
+        raise TimeoutError(f"SDK timed out (PID {self._proc.pid}, last report: {self.last_stage}).")
 
     def request(self, command, cancel, *, timeout=15):
         self.steps = []
@@ -169,6 +178,10 @@ class _Bridge:
         guard()
         if cancel():
             raise InterruptedError("Stopped before manual enable.")
+        final_index = getattr(frames, "focus_final_index", None)
+        terminal_received = False
+        if final_index is not None and (type(final_index) is not int or final_index < 1 or power is not Power.LOW):
+            raise RuntimeError("Invalid Auto Focus final frame index.")
         dark = power is None
         command = "PREVIEW_DARK" if dark else "MANUAL_" + Power.require(power).name
         self._proc.stdin.write((command + "\n").encode("ascii"))
@@ -217,10 +230,12 @@ class _Bridge:
                 if pending is None:
                     pending = frames.request()
                     if pending is not None:
-                        reply = b"FRAME\n"
+                        reply = b"FRAME_LAST\n" if pending == final_index else b"FRAME\n"
                 if cancel():
                     self.stop()
                     return
+                if reply in (b"FRAME\n", b"FRAME_LAST\n"):
+                    self.last_stage = "frame requested"
                 self._proc.stdin.write(reply)
                 self._proc.stdin.flush()
             except Exception as exc:
@@ -228,6 +243,26 @@ class _Bridge:
 
         while True:
             message = self.receive(timeout=2.5, supervise=supervise, manual_stop=cancel)
+            if "focus_frame" in message:
+                pixels = message["focus_frame"]
+                if (not acknowledged or terminal_received or final_index is None or pending != final_index
+                        or message.get("laser_off") is not True or message.get("power_code") != 1
+                        or not isinstance(pixels, list) or len(pixels) != 2048
+                        or any(type(p) is not int or not 0 <= p <= info["saturation"] for p in pixels)):
+                    raise RuntimeError("Unexpected final Auto Focus frame.")
+                # The SDK has stopped. Consume its separate shutdown report even
+                # when cancellation, a guard or the final spectrum rejects this frame.
+                self.stop()
+                terminal_received = True
+                if failure is None and not cancel():
+                    try:
+                        guard()
+                        if not cancel():
+                            frames.receive(pending, pixels, info)
+                    except Exception as exc:
+                        fail(exc)
+                pending = None
+                continue
             if message.get("dark_preview" if dark else "manual_on") is not True:
                 if message.get("laser_off") is not True or (
                         dark and message.get("dark_preview_done") is not True):
@@ -236,7 +271,7 @@ class _Bridge:
                     raise RuntimeError("Incomplete manual shutdown verification.")
                 if failure is not None:
                     raise _StoppedWithLaserOff(f"{str(failure).rstrip('.')}. Final SDK readback OFF.") from failure
-                if not acknowledged or not cancel():
+                if not acknowledged or not (cancel() or terminal_received):
                     raise _StoppedWithLaserOff("Manual session ended unexpectedly. Final SDK readback OFF.")
                 return message
             if (type(message.get("power_code")) is not int
@@ -248,7 +283,7 @@ class _Bridge:
             if message.get("capturing") is not (pending is not None and pixels is None):
                 raise RuntimeError("Unexpected detector capture state.")
             if pixels is not None:
-                if (pending is None or not isinstance(pixels, list) or len(pixels) != 2048
+                if (pending is None or pending == final_index or not isinstance(pixels, list) or len(pixels) != 2048
                         or any(type(p) is not int or not 0 <= p <= info["saturation"] for p in pixels)):
                     raise RuntimeError("Invalid live detector frame.")
                 if failure is None and not cancel():
@@ -282,9 +317,11 @@ class _Bridge:
                 raise RuntimeError("The Hamamatsu SDK did not confirm shutdown.")
         finally:
             try:
-                self._proc.wait(timeout=6)
+                # An unanswered command already consumed its deadline. Surface
+                # the fault promptly. The reader and SDK lease stay with the child.
+                self._proc.wait(timeout=0.25 if self.timed_out else 6)
             except subprocess.TimeoutExpired as error:
-                raise TimeoutError("The SDK process is still running. " + _UNKNOWN) from error
+                raise TimeoutError(f"SDK PID {self._proc.pid} still running. " + _UNKNOWN) from error
             self._reader.join(timeout=1)
 
 

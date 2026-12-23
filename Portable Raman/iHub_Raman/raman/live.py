@@ -13,7 +13,7 @@ class LiveFrames:
     """One in-flight frame and at most one single-shot save. No device commands."""
 
     def __init__(self, folder, power, profile, position, display, notify, *, wheel=None,
-                 integration_ms=100, start_monitor=False):
+                 integration_ms=100):
         self.wheel = WheelTrack(wheel) if wheel is not None else None
         self.single_position = None
         self.folder = folder
@@ -25,8 +25,7 @@ class LiveFrames:
         self.notify = notify
         self.lock = Lock()
         self.integration_ms = validate_integration(integration_ms)
-        self.monitor_session = start_monitor
-        self.monitor = start_monitor
+        self.monitor = False
         self.waiting = self.busy = False
         self.count = 0
         self.stop_trigger = None

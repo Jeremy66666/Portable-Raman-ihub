@@ -27,7 +27,10 @@ public sealed class Hamamatsu
     bool offCommandFailed;
     bool restoreLow;
     bool liveCapturing;
+    bool stoppingCapture;
+    string shutdownPhase;
     int liveFrames;
+    ushort[] finalFocusFrame;
     Task<string> next;
     readonly List<string> steps = new List<string>();
     readonly List<string> failures = new List<string>();
@@ -201,6 +204,10 @@ public sealed class Hamamatsu
                 Failed(new InvalidOperationException(
                     "LOW reset not confirmed. A higher preset may remain set. Check the instrument."));
         }
+        // A final repeat is never another live heartbeat. Stop and verify before
+        // serializing the pixels. Any cleanup failure still reaches the caller.
+        if (finalFocusFrame != null && confirmedOff && !mustDisable && !offCommandFailed)
+            Send(new { focus_frame = finalFocusFrame, power_code = level, laser_off = true });
         if (failures.Count > 0) throw new InvalidOperationException(failures[0]);
         if (!confirmedOff || mustDisable || restoreLow)
             throw new InvalidOperationException("Shutdown or LOW reset incomplete");
@@ -377,9 +384,22 @@ public sealed class Hamamatsu
     void StopLiveCapture()
     {
         if (!liveCapturing) return;
+        stoppingCapture = true;
+        shutdownPhase = "captureStop";
         Check(usb.USB2_captureStop(id), "captureStop");
+        shutdownPhase = null;
         liveCapturing = false;
-        Record("Pending detector read stopped");
+        stoppingCapture = false;
+    }
+
+    // The timer never touches USB. It records where the single SDK owner is
+    // waiting, even if the DLL prevents the final report from reaching Python.
+    void ReportStall(object unused)
+    {
+        string phase = Interlocked.Exchange(ref shutdownPhase, null);
+        if (phase == null) return;
+        try { Console.WriteLine("RAMAN_WAIT " + phase); }
+        catch (Exception) { /* The parent may have disconnected. */ }
     }
 
     void ReleaseLiveBuffer()
@@ -424,6 +444,7 @@ public sealed class Hamamatsu
         var poll = Stopwatch.StartNew();
         var timer = new Stopwatch();
         ushort[] frame = null;
+        bool lastFocus = false;
         Record(level == 0 ? "Dark preview active" : "Manual control active");
         while (true) {
             if (EndOfSession()) return;
@@ -433,10 +454,13 @@ public sealed class Hamamatsu
                 Record("Local control ended");
                 return;
             }
-            bool start = reply == "FRAME";
+            bool terminal = level == 1 && reply == "FRAME_LAST";
+            bool start = reply == "FRAME" || terminal;
             if ((!start && reply != "KEEP") || (start && liveCapturing))
                 throw new InvalidOperationException("Invalid detector request");
-            if (start || poll.ElapsedMilliseconds >= 400) {
+            // Keep the controller heartbeat active during integration. Query LD
+            // immediately before and after a frame, never inside a capture.
+            if (!liveCapturing && (start || poll.ElapsedMilliseconds >= 400)) {
                 if (EndOfSession()) return;
                 if (level != 0) VerifyPower(level, false);
                 if (EndOfSession()) return;
@@ -446,22 +470,31 @@ public sealed class Hamamatsu
             }
             if (EndOfSession()) return;
             if (start) {
+                lastFocus = terminal;
                 liveCapturing = true;
                 timer.Restart();
-                Check(usb.USB2_captureStart(id, Capacity), "captureStart");
+                // One requested spectrum. Capacity is the allocated ring size.
+                Check(usb.USB2_captureStart(id, 1), "captureStart");
             } else if (liveCapturing && timer.ElapsedMilliseconds >= CycleUs / 1000 + 150) {
                 CheckFrameDeadline(timer);
                 frame = PollFrame(timer);
                 if (EndOfSession()) return;
                 if (frame == null) continue;
-                Check(usb.USB2_captureStop(id), "captureStop");
-                liveCapturing = false;
+                StopLiveCapture();
+                poll.Restart();
                 if (EndOfSession()) return;
                 if (level != 0) VerifyPower(level, false);
                 if (EndOfSession()) return;
                 if (Enabled(false) != (level != 0))
                     throw new InvalidOperationException("Laser state changed during a frame");
                 liveFrames++;
+                if (lastFocus) {
+                    // Return directly into CheckEnableOnce's shutdown block.
+                    // No more keep-alive replies or captures are accepted.
+                    finalFocusFrame = frame;
+                    Record("Auto Focus final frame acquired");
+                    return;
+                }
             }
         }
     }
@@ -473,8 +506,10 @@ public sealed class Hamamatsu
         if (Enabled()) throw new InvalidOperationException("Laser already enabled");
         CancelCheck();
         bool allocated = false;
+        Timer diagnostic = null;
         try {
             if (manual) {
+                diagnostic = new Timer(ReportStall, null, 500, 500);
                 Configure();
                 CancelCheck();
                 Check(usb.USB2_allocateBuffer(id, Capacity), "allocateBuffer");
@@ -488,22 +523,33 @@ public sealed class Hamamatsu
         } catch (Exception e) {
             Failed(e);
         } finally {
-            // Never wait for another UI message before shutdown.
-            if (mustDisable) {
-                Cleanup(RequestOff);
-                // Stop any in-flight camera request before checking and retrying
-                // OFF. Never discard a failed command, even if a later one succeeds.
-                if (allocated) Cleanup(StopLiveCapture);
-                Cleanup(() => VerifyOff("after enable check"));
-                if (mustDisable) Cleanup(Disable);
-                mustDisable = true;
-                Cleanup(() => VerifyOff("at end of enable check"));
-            }
-            // Release the buffer only after requesting and checking OFF.
-            if (allocated) {
-                ReleaseLiveBuffer();
-                mustDisable = true;
-                Cleanup(() => VerifyOff("after manual buffer release"));
+            // Viewer section 6-2: stop the measurement before switching LD.
+            // Never wait for a complete frame. A stop error cannot skip OFF.
+            try {
+                if (mustDisable) {
+                    try {
+                        if (liveCapturing && !stoppingCapture)
+                            Cleanup(StopLiveCapture);
+                    } finally {
+                        shutdownPhase = "setLDPowerEnable(OFF)";
+                        Cleanup(RequestOff);
+                    }
+                    shutdownPhase = "OFF readback";
+                    Cleanup(() => VerifyOff("after enable check"));
+                    if (mustDisable) Cleanup(Disable);
+                    mustDisable = true;
+                    Cleanup(() => VerifyOff("at end of enable check"));
+                }
+                if (allocated) {
+                    shutdownPhase = "detector cleanup";
+                    ReleaseLiveBuffer();
+                    shutdownPhase = "final OFF readback";
+                    mustDisable = true;
+                    Cleanup(() => VerifyOff("after manual buffer release"));
+                }
+            } finally {
+                shutdownPhase = null;
+                if (diagnostic != null) diagnostic.Dispose();
             }
         }
         if (failures.Count > 0) throw new InvalidOperationException(failures[0]);

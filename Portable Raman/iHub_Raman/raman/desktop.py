@@ -7,6 +7,8 @@ from .devices import SPECTROMETER
 
 PROJECT = "http://localhost:8080" + PROJECT_PATH
 STATION = r"Local\PCL_Raman_" + SPECTROMETER
+# Held by the device owner through USB2_uninitialize, even after a UI timeout.
+SDK = r"Local\PCL_C15471_" + SPECTROMETER + "_SDK"
 LAUNCHER = STATION + "_Launcher"
 ONLINE = STATION + "_Online"
 RESTORE = STATION + "_Restore"

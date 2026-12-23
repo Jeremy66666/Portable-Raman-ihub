@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import math
 
 from . import focus
-from .motion import COUNTS_PER_MM, LEGACY_MAX_MM, SERIALS, at_z_home
+from .motion import COUNTS_PER_MM, LEGACY_MAX_MM, POSITION_TOLERANCE, SERIALS, at_z_home
 
 
 @dataclass(frozen=True)
@@ -27,8 +27,16 @@ class ZeroPlan:
 
     @property
     def last_count(self):
-        # Round toward zero. Never round the last sample past the reviewed stop.
+        # This is the allowed readback boundary, not a motion target.
         return math.floor(self.maximum * COUNTS_PER_MM)
+
+    @property
+    def last_target_count(self):
+        return self.last_count - POSITION_TOLERANCE
+
+    @property
+    def last_target_mm(self):
+        return self.last_target_count / COUNTS_PER_MM
 
     @property
     def intervals(self):
@@ -38,9 +46,19 @@ class ZeroPlan:
     def exposure_count(self):
         return self.intervals + 1 + 11 + 1
 
+    @property
+    def light_timeout_s(self):
+        # Software watchdog only. Includes repositioning and detector overhead.
+        return 30 + 3 * self.exposure_count
+
     def coarse_counts(self):
         span = self.last_count - self.first_count
-        return [self.first_count + round(span * i / self.intervals) for i in range(self.intervals + 1)]
+        # Keep the original interior lattice. Only the final target needs room
+        # for the full Kinesis position tolerance below the absolute stop.
+        points = [self.first_count + round(span * i / self.intervals) for i in range(self.intervals)]
+        if not points or points[-1] >= self.last_target_count:
+            raise ValueError("Insufficient space for the Auto Focus endpoint margin.")
+        return points + [self.last_target_count]
 
     def validate(self, rows=None):
         if self.focus_mode != focus.MODE:
@@ -61,6 +79,7 @@ class ZeroPlan:
             raise ValueError("Enter a verified positive Z stop within the 20 mm software cap and a step of 0.02–0.10 mm.")
         if not 4 <= self.intervals <= 500:
             raise ValueError("Use 4–500 coarse intervals. Do not widen travel to meet this requirement.")
+        self.coarse_counts()  # validate the inset endpoint before approving any motion
         if rows is not None:
             for a, serial in SERIALS.items():
                 row = rows[a]
@@ -82,6 +101,42 @@ class ZeroPlan:
 ZERO_DEMO = ZeroPlan(dict(X=0., Y=0., Z=0.), 10., start=.1)
 
 
+def select_repeat(coarse, center, fine, targets):
+    """Return a measured candidate and a bounded target for one fresh frame."""
+    if len(fine) != len(targets) or len(fine) < 3 or not 0 < center < len(coarse)-1:
+        raise RuntimeError("Invalid Auto Focus bracket.")
+    top = max(range(len(fine)), key=lambda j: fine[j][1].score)
+    if top not in (0, len(fine)-1) or not fine[top][1].detected:
+        index, evidence = focus.autofocus_candidate(fine)
+        best = fine[index][0]
+        if not targets[0]/COUNTS_PER_MM < best < targets[-1]/COUNTS_PER_MM:
+            raise RuntimeError("Focus unconfirmed. Fine position outside its bracket.")
+        return index, best, evidence
+
+    # The coarse points at center +/- 1 share the two fine endpoint targets.
+    # Only the next distinct position can supply the missing side of a peak.
+    left = top == 0
+    outer = center - 2 if left else center + 2
+    z, peak = fine[top]
+    if not 0 <= outer < len(coarse) or any(
+            s.score >= peak.score for j, (_, s) in enumerate(fine) if j != top):
+        raise focus.FocusUnconfirmed("Focus unconfirmed. Fine edge has no unique bracketed maximum.")
+    target = targets[top]
+    if (abs(round(z * COUNTS_PER_MM) - target) > POSITION_TOLERANCE
+            or not coarse[0][0] < z < coarse[-1][0]):
+        raise RuntimeError("Fine edge outside the measured search interval or target tolerance.")
+    bracket = [coarse[outer], *fine] if left else [*fine, coarse[outer]]
+    index, evidence = focus.autofocus_candidate(bracket)
+    neighbors = (bracket[index-1], bracket[index+1])
+    if (index != top + int(left) or evidence["rule"] != "neighbors"
+            or not all(s.detected and s.score < peak.score for _, s in neighbors)):
+        raise focus.FocusUnconfirmed("Focus unconfirmed. Fine edge lacks two matching detected neighbors.")
+    # Reuse the reviewed endpoint command, never extend the sweep by readback error.
+    evidence.update(fine_edge="left" if left else "right", outer_coarse_index=outer,
+                    neighbor_z_mm=[p for p, _ in neighbors], repeat_target_mm=target/COUNTS_PER_MM)
+    return top, target/COUNTS_PER_MM, evidence
+
+
 def search(plan, move, shot, report):
     """Only Z can move. Refine the best observed position inside its bracket."""
     coarse = plan.coarse_counts()
@@ -100,20 +155,23 @@ def search(plan, move, shot, report):
             if first is None and measured.detected:
                 first = z
                 report(message=f"First supported signal at Z {z:.5f} mm. Comparing the full interval.")
-        index = focus.choose(samples, coarse=phase == "coarse")
-        return index, samples[index]
+        return samples
 
-    i, (coarse_z, coarse_peak) = sweep("coarse", coarse)
+    measured_coarse = sweep("coarse", coarse)
+    i = focus.choose(measured_coarse, coarse=True)
+    coarse_z, coarse_peak = measured_coarse[i]
     lo, hi = coarse[i - 1], coarse[i + 1]
     fine = [lo + round((hi - lo) * j / 10) for j in range(11)]
     report(message=f"Refining the strongest response between {lo/COUNTS_PER_MM:.5f} "
                    f"and {hi/COUNTS_PER_MM:.5f} mm.")
-    _, (best, fine_peak) = sweep("fine", fine)
-    focus.check_refinement(coarse_peak, fine_peak)
-    if not lo/COUNTS_PER_MM < best < hi/COUNTS_PER_MM:
-        raise RuntimeError("Focus unconfirmed. Fine position outside its bracket.")
-    move("Z", best)
-    result = dict(first_detection_mm=first, start_mm=coarse[0]/COUNTS_PER_MM,
+    samples = sweep("fine", fine)
+    index, repeat_target, evidence = select_repeat(measured_coarse, i, samples, fine)
+    best, fine_peak = samples[index]
+    if evidence["rule"] != "neighbors":
+        focus.check_refinement(coarse_peak, fine_peak)
+    report(message=f"Candidate Z {best:.5f} mm · {evidence['rule']} · checking one independent repeat.")
+    move("Z", repeat_target)
+    result = dict(fine_selection=evidence, first_detection_mm=first, start_mm=coarse[0]/COUNTS_PER_MM,
                   coarse_count=len(coarse), fine_count=len(fine),
                   coarse_best_mm=coarse_z, best_z_mm=best,
                   coarse_peak=coarse_peak.score, fine_peak=fine_peak.score,

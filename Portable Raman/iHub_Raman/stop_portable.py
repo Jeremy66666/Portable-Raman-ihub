@@ -6,7 +6,7 @@ import re
 import sys
 import time
 
-from raman.desktop import (LAUNCHER, STOPPING, STOP_REQUEST, STOP_BLOCKED, STOP_COMPLETE,
+from raman.desktop import (LAUNCHER, SDK, STOPPING, STOP_REQUEST, STOP_BLOCKED, STOP_COMPLETE,
                            Signal, running, unique)
 from raman.start_services import DEDICATED, DOCKER, FORMAT, OWNERS, ROOT, _run, local_context
 
@@ -37,12 +37,16 @@ def inventory(env):
     return found
 
 
-def check_manual_session():
-    try:
-        PENDING.stat()
-    except FileNotFoundError:
-        return
-    raise RuntimeError("Unresolved manual laser session. Verify shutdown on site and use Verify OFF.")
+def report_pending():
+    if PENDING.is_file():
+        report("Laser shutdown remains unverified. The fault record is retained. "
+               "Verify OFF is required before reuse.")
+
+
+def require_sdk_idle():
+    if running(SDK):
+        raise RuntimeError("The Raman SDK is still in use. Check hardware shutdown on site. "
+                           "No process was terminated.")
 
 
 def close_controller():
@@ -80,9 +84,10 @@ def exclusive(name):
 
 def stop():
     with exclusive(LAUNCHER), exclusive(STOPPING):
-        check_manual_session()
+        report_pending()
+        require_sdk_idle()
         close_controller()
-        check_manual_session()
+        require_sdk_idle()
         if running():
             raise RuntimeError("The station is still open.")
         env = local_context()
@@ -92,6 +97,7 @@ def stop():
             if not row or row[0] in ("exited", "created"):
                 report(f"{name} is already stopped or absent.")
                 continue
+            require_sdk_idle()
             if running() or inventory(env).get(name) != row:
                 raise RuntimeError("Station or Docker state changed during shutdown. Check again.")
             report(f"Stopping {name}...")
@@ -99,6 +105,7 @@ def stop():
             _run([DOCKER, "stop", "--time", "-1", row[1]], env, timeout=60)
             if inventory(env).get(name) != ("exited", row[1]):
                 raise RuntimeError(f"Could not verify shutdown of {name}.")
+        require_sdk_idle()
         if running() or any(row[0] not in ("exited", "created") for row in inventory(env).values()):
             raise RuntimeError("Some Portable Raman components are still running.")
         report("Portable Raman software stopped. Shared iHub, EBL, Docker Desktop and Globus left untouched.")
@@ -111,15 +118,15 @@ def main():
     try:
         if args.check:
             report("Raman controller: " + ("open" if running() else "closed"))
+            report("Raman SDK: " + ("in use" if running(SDK) else "idle"))
+            report_pending()
             rows = inventory(local_context())
             for name in DEDICATED:
                 report(f"{name}: {rows.get(name, ('absent',))[0]}")
-            check_manual_session()
         else:
             stop()
     except (OSError, RuntimeError, ValueError) as exc:
         report(f"Shutdown check failed. {exc}")
-        report("If Docker Desktop is offline, container status cannot be verified.")
         return 1
     return 0
 
