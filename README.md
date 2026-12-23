@@ -58,7 +58,7 @@ The [Portable Raman](Portable%20Raman/) folder mirrors `D:\Portable Raman`, alon
 
 The installed station passed a maintenance start, broker status query, shutdown, cold restart and repeated shutdown without accessing USB. Earlier workstation checks covered USB detection, broker connectivity, the desktop display and offline processing of saved measurements. A supervised search ended before confirming focus. Live autofocus, optical output and end-to-end Globus transfer still require independent validation.
 
-**Home XYZ validation is pending.** The latest supervised sequence completed X. The Y reference input became active again before the controller reported Homed, so the sequence stopped before Z. A separate manual Y Home cleared the indication. Investigate the switch, wiring and stage on site before repeating the sequence.
+**Home XYZ** passed a full hardware test on December 23, 2026. All three axes reported `Homed` and settled within one encoder count of zero with their reference switches clear.
 
 ## Earlier Qt and model workflow
 
