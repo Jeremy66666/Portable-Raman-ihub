@@ -1,4 +1,4 @@
-"""Build four local iHub Campaign Builder documents from one exported .icmp."""
+"""Build local iHub Campaign Builder documents from one exported .icmp."""
 from __future__ import annotations
 
 import argparse
@@ -9,19 +9,24 @@ import uuid
 from copy import deepcopy
 from pathlib import Path
 
+# 04_Bind_Campaigns.cmd runs Python with -I, which excludes the script directory.
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-CAPABILITY = "Portable_Raman"
+from raman.capabilities import CAPABILITIES
+
+
+OWNER = {method: name for name, methods in CAPABILITIES.items() for method in methods}
 OPERATIONS = {
-    "get_status": ("01 Raman Status", "Check instrument status, scan progress and Globus transfer results."),
-    "simulate": ("02 Raman Simulation",
-                 "Simulate autofocus and data acquisition without moving the stage or uploading data to Globus."),
-    "start_scan": ("03 Raman Start Scan",
-                   "Start a live scan. Approve the scan on the instrument computer and enter the one-time "
-                   "code in the run_code field under Custom. Set Campaign iterations to 1. "
-                   "Use Raman Status to check scan progress and transfer results."),
-    "stop_scan": ("04 Raman Stop Scan",
-                  "Request a stop for the current scan. At the instrument, check stage motion and laser status. "
-                  "Use the hardware emergency stop in an emergency."),
+    "open_controller": ("00 Open Raman Controller",
+                        "Show the Raman Controller on the instrument PC. This does not open USB devices, "
+                        "start a scan, move a stage or change laser power. Run once per request."),
+    "auto_focus": ("01 Auto Focus",
+                   "Review and start Auto Focus on the instrument PC. Wait for the confirmed focus and local save."),
+    "globus_transfer": ("02 Globus Transfer",
+                        "Leave session_id blank to choose a measurement on the instrument PC. "
+                        "Enter an exact completed session ID to transfer that folder to VT ARC and wait for verification. "
+                        "Only SUCCEEDED confirms delivery."),
 }
 
 
@@ -32,35 +37,47 @@ def _id():
 def _validate(broker, metadata):
     if type(broker) not in (str, int) or not str(broker).strip():
         raise ValueError("Choose a connected INTERSECT instance in Campaign Builder and export again.")
-    if (not isinstance(metadata, dict) or metadata.get("name") != CAPABILITY
-            or type(metadata.get("service_id")) is not int):
-        raise ValueError("Portable_Raman registration details are missing. Add the service node again.")
-    bound = metadata.get("broker_id")
-    if bound is not None and str(bound) != str(broker):
-        raise ValueError("The service node belongs to a different INTERSECT instance.")
-    schema = metadata.get("endpoints_schema")
-    endpoints = schema.get("endpoints") if isinstance(schema, dict) else None
-    for method in OPERATIONS:
-        if not isinstance(endpoints, dict) or not isinstance(endpoints.get(method), dict):
-            raise ValueError(f"Portable_Raman lacks the {method} endpoint. "
-                             "Check the service version on the instrument computer.")
+    if not isinstance(metadata, dict) or metadata.keys() != CAPABILITIES.keys():
+        raise ValueError("Export one Portable_Raman node and one Globus_Transfer node together.")
+    services = set()
+    for name, methods in CAPABILITIES.items():
+        row = metadata[name]
+        if (not isinstance(row, dict) or row.get("name") != name
+                or type(row.get("service_id")) is not int or row["service_id"] <= 0):
+            raise ValueError(f"{name} registration details are missing. Add the node again.")
+        if str(row.get("broker_id")) != str(broker):
+            raise ValueError(f"{name} does not match the selected INTERSECT instance.")
+        services.add(row["service_id"])
+        schema = row.get("endpoints_schema")
+        endpoints = schema.get("endpoints") if isinstance(schema, dict) else None
+        if isinstance(endpoints, dict) and set(endpoints) - methods:
+            raise ValueError(f"{name} has outdated endpoints. Add a fresh node and export again.")
+        for method in methods:
+            if not isinstance(endpoints, dict) or not isinstance(endpoints.get(method), dict):
+                raise ValueError(f"{name} lacks the {method} endpoint. Check the station version.")
+    if len(services) != len(CAPABILITIES):
+        raise ValueError("Use portable-raman and raman-globus-transfer on the same Raman broker.")
 
 
 def site_binding(document):
     """Read only broker selection and registered service metadata from a seed."""
     if not isinstance(document, dict) or not isinstance(document.get("task_groups"), list):
         raise ValueError("Export an .icmp file from iHub Campaign Builder.")
-    nodes = []
+    metadata = {}
     for group in document["task_groups"]:
         if not isinstance(group, dict) or not isinstance(group.get("tasks"), list):
             raise ValueError("The campaign contains an invalid task group.")
         for task in group["tasks"]:
-            if isinstance(task, dict) and task.get("capability") == CAPABILITY and task.get("operation_id"):
-                nodes.append(task)
-    if len(nodes) != 1:
-        raise ValueError("Export a campaign with one Portable_Raman service node. We recommend get_status.")
+            name = task.get("capability") if isinstance(task, dict) else None
+            if not isinstance(name, str) or name not in CAPABILITIES:
+                continue
+            if name in metadata:
+                raise ValueError(f"Export only one {name} node.")
+            operation = task.get("operation_id")
+            if not isinstance(operation, str) or operation not in CAPABILITIES[name]:
+                raise ValueError(f"Unknown operation for {name}. Add a fresh node and export again.")
+            metadata[name] = task.get("capability_metadata")
     broker = document.get("selected_broker_id")
-    metadata = nodes[0].get("capability_metadata")
     _validate(broker, metadata)
     return broker, metadata
 
@@ -69,16 +86,15 @@ def _campaign(broker, metadata, operation):
     title, description = OPERATIONS[operation]
     action, renderer = _id(), _id()
     service = {
-        "id": action, "hierarchy": "capability", "capability": CAPABILITY,
+        "id": action, "hierarchy": "capability", "capability": metadata["name"],
         "operation_id": operation, "task_dependencies": [],
         "event_name": None, "input": None, "output": None, "task_objectives": None,
         "ui_position": {"x": 60, "y": 120},
         "capability_metadata": deepcopy(metadata),
         "endpoint_channel": deepcopy(metadata["endpoints_schema"]["endpoints"][operation]),
     }
-    if operation == "start_scan":
-        # Always blank, even if someone exported a previously armed start node.
-        service["manual_input_values"] = {"run_code": ""}
+    if operation == "globus_transfer":
+        service["manual_input_values"] = {"session_id": ""}
     text = {
         "id": renderer, "hierarchy": "renderer", "capability": "Renderer",
         "operation_id": "text-renderer", "task_dependencies": [action],
@@ -104,10 +120,32 @@ def _campaign(broker, metadata, operation):
             "objectives": None, "inputs": [], "outputs": []}
 
 
+def linked_campaign(broker, metadata):
+    """The Raman orchestrator passes the completed session ID along this direct edge."""
+    doc = _campaign(broker, metadata["Globus_Transfer"], "globus_transfer")
+    doc.update(name="03 Auto Focus and Transfer",
+               description="Approve Auto Focus on the instrument PC. After local saving, transfer the folder to VT ARC. "
+                           "Text shows the confirmed Z, verified destination and Globus task ID on success.")
+    group, = doc["task_groups"]
+    transfer, renderer = group["tasks"]
+    focus = _campaign(broker, metadata["Portable_Raman"], "auto_focus")["task_groups"][0]["tasks"][0]
+    group["tasks"].insert(0, focus)
+    transfer["task_dependencies"] = [focus["id"]]
+    transfer["ui_position"]["x"] = 510
+    renderer["ui_position"]["x"] = 960
+    group["ui_edges"].insert(0, {
+        "id": _id(), "source": focus["id"], "target": transfer["id"],
+        "sourceHandle": "output-right", "targetHandle": "input-left",
+        "data": {"horizontalDirection": "right", "isDependencyEdge": True, "data_mapping": []},
+    })
+    return doc
+
+
 def documents(broker, metadata):
     """Return independent Campaign Builder documents without file or network I/O."""
     _validate(broker, metadata)
-    return [_campaign(broker, metadata, operation) for operation in OPERATIONS]
+    singles = [_campaign(broker, metadata[OWNER[operation]], operation) for operation in OPERATIONS]
+    return singles + [linked_campaign(broker, metadata)]
 
 
 def write_campaigns(broker, metadata, output_parent):
@@ -130,20 +168,19 @@ def bind(seed_path, output_parent=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("seed", nargs="?", help="Exported Portable_Raman .icmp")
+    parser.add_argument("seed", nargs="?", help="Exported .icmp with Portable_Raman and Globus_Transfer")
     parser.add_argument("--output-parent", type=Path, help="Existing parent folder for the new documents")
     args = parser.parse_args()
     try:
-        path = args.seed or input("Paste the path to the .icmp file containing the Portable_Raman node "
-                                  "and press Enter to generate the campaigns.\n")
+        path = args.seed or input("Paste the path to an .icmp with one Portable_Raman node and one "
+                                  "Globus_Transfer node, then press Enter.\n")
         folder = bind(path.strip().strip('"'), args.output_parent)
     except (OSError, ValueError, EOFError) as exc:
         print(f"Could not generate campaigns. {exc}", file=sys.stderr)
         return 1
-    print(f"Created four campaigns in {folder}\n"
-          "Upload all four .icmp files to Project Files in the same iHub project. Try 01 and 02 first.\n"
-          "Campaign 03 requests a live scan. Enter the one-time code from the instrument computer "
-          "in the run_code field under Custom. Set Campaign iterations to 1.")
+    print(f"Created {len(OPERATIONS)+1} campaigns in {folder}\n"
+          "Upload the .icmp files to the same project. Run 00 for the controller, 01 for Auto Focus "
+          "only, 02 for a saved folder or 03 for Auto Focus with transfer.")
     return 0
 
 

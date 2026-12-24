@@ -1,37 +1,23 @@
-"""Query station status over the local broker without starting a task."""
+"""Check the registered Raman service without sending a Campaign command."""
 import argparse
 import json
-import queue
-from intersect_sdk import (IntersectClient, IntersectClientCallback, IntersectClientConfig,
-                           IntersectDirectMessageParams)
-from raman.ihub import HIERARCHY, broker
+from raman.hub_health import check_capabilities, local_session
 
 
-def request(method):
-    if method != "get_status":
-        raise ValueError("This tool reads station status only.")
-    replies = queue.Queue()
-    def receive(source, operation, error, payload):
-        if source == destination and operation == "Portable_Raman."+method:
-            replies.put((error,payload))
-        return None
-    destination = HIERARCHY.hierarchy_string(".")
-    msg = IntersectDirectMessageParams(destination=destination,
-            operation="Portable_Raman."+method, payload=None)
-    client = IntersectClient(IntersectClientConfig(brokers=[broker()],
-        initial_message_event_config=IntersectClientCallback(messages_to_send=[msg])), user_callback=receive)
-    try:
-        client.startup()
-        error,data = replies.get(timeout=20)
-        if error:
-            raise RuntimeError(str(data))
-        return data
-    finally:
-        client.shutdown()
+def check_registration():
+    with local_session() as hub:
+        broker = hub.broker()
+        rows = hub.capabilities()
+    elapsed, issue = check_capabilities(rows)
+    if broker != "connected" or issue:
+        raise RuntimeError(issue or "Portable Raman broker is disconnected.")
+    capabilities = {name: sorted(row["endpoints_schema"]["endpoints"]) for name, row in rows.items()}
+    return dict(state="ONLINE", broker=broker, age_seconds=round(elapsed),
+                capabilities=capabilities, endpoints=sorted(op for ops in capabilities.values() for op in ops))
 
 
 if __name__=="__main__":
     opts = argparse.ArgumentParser(description=__doc__)
     opts.add_argument("--status-only",action="store_true")
     opts.parse_args()
-    print(json.dumps(request("get_status"),ensure_ascii=False))
+    print(json.dumps(check_registration(),ensure_ascii=False))

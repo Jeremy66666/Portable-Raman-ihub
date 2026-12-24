@@ -89,7 +89,7 @@ class PanelTests(unittest.TestCase):
                 app.tick()
                 self.assertEqual(self.panel.positions["X"][0]["text"], "Limit active")
                 self.assertTrue(all(b.instate(["disabled"]) for b in self.panel.buttons.values()))
-                for button in (app.scan_btn, app.line_btn, app.ld_btn, app.monitor_btn, app.arm_btn,
+                for button in (app.scan_btn, app.line_btn, app.ld_btn, app.monitor_btn,
                                self.panel.all_home):
                     self.assertTrue(button.instate(["disabled"]))
                 self.assertFalse(app.stop_btn.instate(["disabled"]))
@@ -108,13 +108,13 @@ class PanelTests(unittest.TestCase):
                 patch.object(app, "last_usb", usb), patch.object(app.root, "after"):
             app.tick()
             self.assertTrue(all(self.panel.positions[a][0]["text"] == "Check limits" for a in "XYZ"))
-            for button in (app.scan_btn, app.line_btn, app.arm_btn, app.ld_btn, app.monitor_btn,
+            for button in (app.scan_btn, app.line_btn, app.ld_btn, app.monitor_btn,
                            self.panel.all_home, self.panel.buttons["Z","move"]):
                 self.assertTrue(button.instate(["disabled"]))
             usb["axes"] = self.rows
             with patch.object(self.ctl, "last_probe", 0):
                 app.tick()
-                for button in (app.scan_btn, app.line_btn, app.arm_btn, app.ld_btn, app.monitor_btn,
+                for button in (app.scan_btn, app.line_btn, app.ld_btn, app.monitor_btn,
                                self.panel.all_home):
                     self.assertTrue(button.instate(["disabled"]))
             app.tick()
@@ -172,32 +172,44 @@ class PanelTests(unittest.TestCase):
                 yield from children(child)
         for row in self.rows.values():
             row.update(homed=True, status_bits=0x90300504)
-        self.popup.return_value=False
-        with patch.object(self.app,"show") as show, patch.object(self.ctl,"approve") as approve:
-            self.app.zero_btn.invoke()
+        manual = self.app.power.get(), self.app.integration.get()
+        with patch.object(self.app,"show") as show, patch.object(self.ctl,"approve") as approve, \
+             patch.object(self.app,"footer_action") as footer:
+            self.app.zero_dialog()
             win=show.call_args.args[0]
             self.addCleanup(win.destroy)
             self.assertEqual(self.app.zero_btn["text"],"Auto Focus")
             self.assertEqual(win.title(),"Auto Focus")
             fields=[c for c in children(win) if type(c) is ttk.Entry]
-            self.assertFalse(any(isinstance(c,ttk.Combobox) for c in children(win)))
+            power, = [c for c in children(win) if isinstance(c,ttk.Combobox)]
+            ms, = [c for c in children(win) if isinstance(c,ttk.Spinbox)]
+            self.assertEqual(tuple(power["values"]),("Low","Medium","High"))
+            self.assertEqual((power.get(),ms.get()),("Low","100"))
             buttons={c["text"]:c for c in children(win) if isinstance(c,ttk.Button)}
             self.assertEqual([w.get() for w in fields],["0.1","","0.04"])
             live=buttons["Review live search..."]
             self.assertTrue(live.instate(["disabled"]))
             fields[1].insert(0,"10")
             self.assertTrue(live.instate(["!disabled"]))
-            live.invoke()
-            self.assertIn("261 LOW",self.popup.call_args.args[1])
-            self.assertIn("Home Z once",self.popup.call_args.args[1])
-            self.assertIn("X and Y locked",self.popup.call_args.args[1])
-            self.assertEqual(self.popup.call_args.kwargs["default"],"cancel")
+            ms.set("99")
+            self.assertTrue(live.instate(["disabled"]))
+            ms.set("300")
+            power.current(2)
+            self.assertEqual((self.app.power.get(),self.app.integration.get()), manual)
             self.rows["X"]["status_bits"]|=1
             live.invoke()
             self.error.assert_not_called()
             self.assertTrue(any("limit" in str(c["text"]).lower() for c in children(win)
                                 if isinstance(c,ttk.Label)))
-            self.popup.assert_called_once()
+            footer.assert_not_called()
+            self.rows["X"]["status_bits"]&=~1
+            power.current(1)
+            live.invoke()
+            caption, detail, _ = footer.call_args.args
+            self.assertIn("Medium",caption)
+            self.assertIn("300 ms",caption)
+            self.assertIn("0.1–10 mm",detail)
+            self.assertIn("261 frames",detail)
             approve.assert_not_called()
 
     def test_step_and_absolute_use_shared_scan_settings(self):

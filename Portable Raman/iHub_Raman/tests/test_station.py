@@ -139,11 +139,10 @@ class StationTests(unittest.TestCase):
         self._start_scan()
         self._wait_for_pause()
         self.upload.assert_not_called()
-        self.expected_uploads = [call(self.session, progress=ANY)]
         self.station.resume()
         self.assertFalse(self.station.hold.is_set())
-        state = self._join("SUCCEEDED")
-        self.assertEqual(state["task_id"], "offline")
+        state = self._join("SAVED_LOCAL")
+        self.assertEqual(state["task_id"], "")
         self.assertEqual(state["session_id"], self.session.name)
         self.assertEqual(state["point"], 4)
         self.assertEqual(self.sensor.capture.call_count, 45)

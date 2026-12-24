@@ -12,6 +12,7 @@ public sealed class Hamamatsu
 {
     const int Pixels = 2048;
     const int Capacity = 5;
+    const int FocusFirstQueryMs = 80;
     // C15471 data sheet and RamanSpectrumViewer §5-3 specify 100..10000 ms.
     // DLL spec pp. 37, 39 uses microseconds. Keep its 100 ms guaranteed
     // setting as the default, with a 100 ms transfer allowance at every setting.
@@ -30,6 +31,9 @@ public sealed class Hamamatsu
     bool stoppingCapture;
     string shutdownPhase;
     int liveFrames;
+    int darkExposureUs;
+    int focusFrameLimit;
+    int focusTimeoutMs;
     ushort[] finalFocusFrame;
     Task<string> next;
     readonly List<string> steps = new List<string>();
@@ -131,6 +135,7 @@ public sealed class Hamamatsu
                                 || ms < 100 || ms > 10000)
                             throw new ArgumentException("Invalid integration time");
                         VerifyOff("before timing change");
+                        darkExposureUs = 0;
                         ExposureUs = ms * 1000;
                         restoreTiming = true;
                         SetTiming();
@@ -147,17 +152,22 @@ public sealed class Hamamatsu
                         Send(new { laser_off = true, steps });
                         continue;
                     }
+                    // Auto Focus binds the local review to this handle's fresh dark,
+                    // detector timing and frame budget. Grid/line requests stay LOW.
+                    if (command.StartsWith("FOCUS_", StringComparison.Ordinal)) {
+                        RunFocus(command);
+                        return;
+                    }
                     if (ExposureUs != DefaultUs && command != "DARK" &&
                             !command.StartsWith("MANUAL_", StringComparison.Ordinal))
-                        throw new InvalidOperationException("Custom integration is for manual and dark captures only");
-                    // Only a locally reviewed stationary operation can select a higher preset.
-                    // The ordinary scan protocol still accepts just DARK and LOW.
+                        throw new InvalidOperationException("Unexpected custom integration for this request");
                     if (command != "LOW" && command != "DARK") {
                         RunStationary(command);
                         return;
                     }
                     next = Task.Factory.StartNew<string>(Console.ReadLine);
                     ushort[] frame = Capture(command == "DARK", 1);
+                    darkExposureUs = command == "DARK" ? ExposureUs : 0;
                     Send(new { frame, laser_off = true, steps });
                 }
             } catch (Exception e) {
@@ -174,6 +184,30 @@ public sealed class Hamamatsu
             throw;
         } finally {
             Cleanup(() => Check(usb.USB2_uninitialize(), "uninitialize"));
+        }
+    }
+
+    void RunFocus(string command)
+    {
+        string[] parts = command.Split(' ');
+        int ms, count;
+        var style = System.Globalization.NumberStyles.None;
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        if (parts.Length != 3 ||
+            !Int32.TryParse(parts[1], style, culture, out ms) ||
+            !Int32.TryParse(parts[2], style, culture, out count) ||
+            ms < 100 || ms > 10000 || ms * 1000 != ExposureUs || darkExposureUs != ExposureUs ||
+            count < 17 || count > 513 || !confirmedOff || mustDisable || liveFrames != 0)
+            throw new InvalidOperationException("Invalid focus timing, dark reference or frame budget");
+        focusTimeoutMs = 30000 + ((2900 + ms) * count + 999) / 1000 * 1000;
+        if (focusTimeoutMs > 1569000)
+            throw new InvalidOperationException("Auto Focus exceeds the session watchdog");
+        focusFrameLimit = count;
+        switch (parts[0]) {
+            case "FOCUS_LOW": RunStationary("MANUAL_LOW"); break;
+            case "FOCUS_MIDDLE": RunStationary("MANUAL_MIDDLE"); break;
+            case "FOCUS_HIGH": RunStationary("MANUAL_HIGH"); break;
+            default: throw new InvalidOperationException("Invalid Auto Focus preset");
         }
     }
 
@@ -206,8 +240,10 @@ public sealed class Hamamatsu
         }
         // A final repeat is never another live heartbeat. Stop and verify before
         // serializing the pixels. Any cleanup failure still reaches the caller.
-        if (finalFocusFrame != null && confirmedOff && !mustDisable && !offCommandFailed)
-            Send(new { focus_frame = finalFocusFrame, power_code = level, laser_off = true });
+        if (finalFocusFrame != null && confirmedOff && !mustDisable && !offCommandFailed &&
+                !restoreLow)
+            Send(new { focus_frame = finalFocusFrame, power_code = level, laser_off = true,
+                       focus_limit = focusFrameLimit, integration_ms = ExposureUs / 1000 });
         if (failures.Count > 0) throw new InvalidOperationException(failures[0]);
         if (!confirmedOff || mustDisable || restoreLow)
             throw new InvalidOperationException("Shutdown or LOW reset incomplete");
@@ -422,6 +458,7 @@ public sealed class Hamamatsu
     {
         var clock = Stopwatch.StartNew();
         var packet = new { manual_on = level != 0, dark_preview = level == 0,
+                           focus_limit = focusFrameLimit, integration_ms = ExposureUs / 1000,
                            power_code = level, capturing = liveCapturing, frame = pixels };
         var sending = Task.Factory.StartNew(() => Send(packet));
         while (!sending.Wait(20)) {
@@ -454,8 +491,13 @@ public sealed class Hamamatsu
                 Record("Local control ended");
                 return;
             }
-            bool terminal = level == 1 && reply == "FRAME_LAST";
+            if (focusFrameLimit > 0 && elapsed.ElapsedMilliseconds >= focusTimeoutMs)
+                throw new TimeoutException("Auto Focus illumination watchdog expired");
+            bool terminal = focusFrameLimit > 0 && reply == "FRAME_LAST";
             bool start = reply == "FRAME" || terminal;
+            if (focusFrameLimit > 0 && start &&
+                    (liveFrames >= focusFrameLimit || terminal != (liveFrames + 1 == focusFrameLimit)))
+                throw new InvalidOperationException("Unexpected Auto Focus frame index");
             if ((!start && reply != "KEEP") || (start && liveCapturing))
                 throw new InvalidOperationException("Invalid detector request");
             // Keep the controller heartbeat active during integration. Query LD
@@ -499,6 +541,29 @@ public sealed class Hamamatsu
         }
     }
 
+    // Only a normally completed final frame takes this path. Send the second
+    // absolute disable immediately, before waiting for the first status query.
+    // EOF (Stop or supervision loss) interrupts the wait. Both ACKs are logged.
+    static bool WaitForFocusFirstQuery(Stopwatch sinceOff, Task<string> input)
+    {
+        long remaining;
+        while ((remaining = FocusFirstQueryMs - sinceOff.ElapsedMilliseconds) > 0)
+            if (input.Wait((int)remaining)) return false;
+        return !input.IsCompleted;
+    }
+
+    // Both the planned second write and any resends consume the same budget.
+    // Keep the first error latched even when a later command succeeds.
+    void CheckShutdownReading(string phase, ref int retries)
+    {
+        mustDisable = true;
+        Cleanup(() => VerifyOff(phase));
+        while (mustDisable && retries > 0) {
+            retries--;
+            Cleanup(Disable);
+        }
+    }
+
     void CheckEnableOnce(int level, bool manual)
     {
         Record((manual ? "Manual laser " : "Stationary enable check ") + level);
@@ -507,6 +572,8 @@ public sealed class Hamamatsu
         CancelCheck();
         bool allocated = false;
         Timer diagnostic = null;
+        var sinceOff = focusFrameLimit > 0 ? new Stopwatch() : null;
+        int retries = focusFrameLimit > 0 ? 2 : 1;
         try {
             if (manual) {
                 diagnostic = new Timer(ReportStall, null, 500, 500);
@@ -533,19 +600,35 @@ public sealed class Hamamatsu
                     } finally {
                         shutdownPhase = "setLDPowerEnable(OFF)";
                         Cleanup(RequestOff);
+                        if (sinceOff != null && finalFocusFrame != null && failures.Count == 0 && !offCommandFailed &&
+                                !liveCapturing && !next.IsCompleted) {
+                            sinceOff.Start();
+                            retries--;
+                            Cleanup(RequestOff);
+                            if (!offCommandFailed) {
+                                shutdownPhase = "Auto Focus first OFF query";
+                                Cleanup(() => Record(WaitForFocusFirstQuery(sinceOff, next)
+                                    ? "Auto Focus first OFF query" : "Auto Focus OFF wait interrupted"));
+                            }
+                        }
                     }
                     shutdownPhase = "OFF readback";
-                    Cleanup(() => VerifyOff("after enable check"));
-                    if (mustDisable) Cleanup(Disable);
-                    mustDisable = true;
-                    Cleanup(() => VerifyOff("at end of enable check"));
+                    CheckShutdownReading("after enable check", ref retries);
+                    if (focusFrameLimit == 0) retries = 0;  // Preserve manual shutdown.
+                    CheckShutdownReading("at end of enable check", ref retries);
                 }
                 if (allocated) {
                     shutdownPhase = "detector cleanup";
                     ReleaseLiveBuffer();
                     shutdownPhase = "final OFF readback";
-                    mustDisable = true;
-                    Cleanup(() => VerifyOff("after manual buffer release"));
+                    CheckShutdownReading("after manual buffer release", ref retries);
+                    // Keep the independent fourth check, without a second wait.
+                    if (finalFocusFrame != null && failures.Count == 0 &&
+                            confirmedOff && !mustDisable && !offCommandFailed) {
+                        shutdownPhase = "Auto Focus OFF recheck";
+                        Record("Auto Focus OFF recheck");
+                        CheckShutdownReading("at Auto Focus OFF recheck", ref retries);
+                    }
                 }
             } finally {
                 shutdownPhase = null;

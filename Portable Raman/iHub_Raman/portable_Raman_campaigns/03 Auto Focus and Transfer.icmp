@@ -1,0 +1,759 @@
+{
+  "id": "3aff4994-7fc5-491d-b30e-a438c434ba3c",
+  "run_id": "747c45d5-52bc-4c61-872d-eccdeb6eab62",
+  "name": "03 Auto Focus and Transfer",
+  "user": "system",
+  "description": "After local review, upload the successful Auto Focus folder to VT ARC. Campaign completion only confirms the link.",
+  "selected_broker_id": "2",
+  "task_groups": [
+    {
+      "id": "5bc25c59-1f7a-4301-8ca0-68db30fedce2",
+      "tasks": [
+        {
+          "id": "3aee73aa-2e31-405e-86bf-3ba1b9d4a4ac",
+          "hierarchy": "capability",
+          "capability": "Portable_Raman",
+          "operation_id": "auto_focus",
+          "task_dependencies": [],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 60,
+            "y": 120
+          },
+          "capability_metadata": {
+            "name": "Portable_Raman",
+            "created_at": "2026-12-21T17:50:48.114760",
+            "broker_id": 2,
+            "service_id": 16,
+            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "lifecycle_error": null,
+            "lifecycle_error_at": null,
+            "endpoints_schema": {
+              "endpoints": {
+                "auto_focus": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Open local settings. Save locally unless connected to Globus Transfer."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Annotated"
+                      }
+                    },
+                    "description": "Open local settings. Save locally unless connected to Globus Transfer."
+                  }
+                },
+                "open_controller": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
+                  }
+                }
+              },
+              "events": {},
+              "status": {
+                "type": "string",
+                "title": "Status"
+              },
+              "description": "Open the local controller or review Auto Focus.",
+              "components": {
+                "schemas": {
+                  "IntersectCoreStatus": {
+                    "description": "Core status information about the INTERSECT-SDK Service as a whole.",
+                    "properties": {
+                      "uptime": {
+                        "format": "duration",
+                        "title": "Uptime",
+                        "type": "string"
+                      },
+                      "logical_cpus": {
+                        "title": "Logical CPUs",
+                        "type": "integer"
+                      },
+                      "physical_cpus": {
+                        "title": "Physical CPUs",
+                        "type": "integer"
+                      },
+                      "cpu_percentages": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "CPU Percentages",
+                        "type": "array"
+                      },
+                      "service_cpu_percentage": {
+                        "title": "Service CPU Usage Percentage",
+                        "type": "number"
+                      },
+                      "memory_total": {
+                        "title": "Memory Total",
+                        "type": "integer"
+                      },
+                      "memory_usage_percentage": {
+                        "title": "Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "service_memory_percentage": {
+                        "title": "Service Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "disk_total": {
+                        "title": "Disk Total",
+                        "type": "integer"
+                      },
+                      "disk_usage_percentage": {
+                        "title": "Disk Usage Percentage",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "uptime",
+                      "logical_cpus",
+                      "physical_cpus",
+                      "cpu_percentages",
+                      "service_cpu_percentage",
+                      "memory_total",
+                      "memory_usage_percentage",
+                      "service_memory_percentage",
+                      "disk_total",
+                      "disk_usage_percentage"
+                    ],
+                    "title": "IntersectCoreStatus",
+                    "type": "object"
+                  },
+                  "Annotated": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Set by the Campaign editor for a direct Auto Focus to Globus Transfer connection. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "FocusRequest",
+                    "type": "object"
+                  },
+                  "Result": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message"
+                    ],
+                    "title": "Result",
+                    "type": "object"
+                  }
+                },
+                "messageTraits": {
+                  "commonHeaders": {
+                    "userspaceHeaders": {
+                      "description": "ALL request/response/command messages must contain this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "campaign_id": {
+                          "description": "ID associated with a campaign",
+                          "title": "Campaign Id",
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "description": "ID associated with a specific request message and response message sequence",
+                          "title": "Request Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "destination": {
+                          "description": "destination of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Destination",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "description": "Name of capability and operation we want to call, in the format ${CAPABILITY_NAME}.${FUNCTION_NAME}",
+                          "title": "Operation Id",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "has_error": {
+                          "description": "If this value is True, the payload will contain the error message (a string)",
+                          "title": "Has Error",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "campaign_id",
+                        "request_id",
+                        "source",
+                        "destination",
+                        "created_at",
+                        "sdk_version",
+                        "operation_id"
+                      ],
+                      "title": "UserspaceMessageHeaders",
+                      "type": "object"
+                    },
+                    "eventHeaders": {
+                      "description": "ALL event messages must include this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "capability_name": {
+                          "description": "The name of the capability which emitted the event originally.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Capability Name",
+                          "type": "string"
+                        },
+                        "event_name": {
+                          "description": "The name of the event that was emitted, namespaced to the capability.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Event Name",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "source",
+                        "created_at",
+                        "sdk_version",
+                        "capability_name",
+                        "event_name"
+                      ],
+                      "title": "EventMessageHeaders",
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "id": 36000,
+            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+          },
+          "endpoint_channel": {
+            "publish": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              },
+              "description": "Open local settings. Save locally unless connected to Globus Transfer."
+            },
+            "subscribe": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/Annotated"
+                }
+              },
+              "description": "Open local settings. Save locally unless connected to Globus Transfer."
+            }
+          }
+        },
+        {
+          "id": "b2c02a1f-fc82-4350-878e-3df6a25b48e9",
+          "hierarchy": "capability",
+          "capability": "Globus_Transfer",
+          "operation_id": "globus_transfer",
+          "task_dependencies": [
+            "3aee73aa-2e31-405e-86bf-3ba1b9d4a4ac"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 510,
+            "y": 120
+          },
+          "capability_metadata": {
+            "name": "Globus_Transfer",
+            "created_at": "2026-12-21T17:50:48.114760",
+            "broker_id": 2,
+            "service_id": 17,
+            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "lifecycle_error": null,
+            "lifecycle_error_at": null,
+            "endpoints_schema": {
+              "endpoints": {
+                "globus_transfer": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/TransferResult"
+                      }
+                    },
+                    "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/TransferRequest"
+                      }
+                    },
+                    "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+                  }
+                }
+              },
+              "events": {},
+              "status": {
+                "type": "string",
+                "title": "Status"
+              },
+              "description": "Review the current transfer plan or transfer completed measurements to VT ARC.",
+              "components": {
+                "schemas": {
+                  "IntersectCoreStatus": {
+                    "description": "Core status information about the INTERSECT-SDK Service as a whole.",
+                    "properties": {
+                      "uptime": {
+                        "format": "duration",
+                        "title": "Uptime",
+                        "type": "string"
+                      },
+                      "logical_cpus": {
+                        "title": "Logical CPUs",
+                        "type": "integer"
+                      },
+                      "physical_cpus": {
+                        "title": "Physical CPUs",
+                        "type": "integer"
+                      },
+                      "cpu_percentages": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "CPU Percentages",
+                        "type": "array"
+                      },
+                      "service_cpu_percentage": {
+                        "title": "Service CPU Usage Percentage",
+                        "type": "number"
+                      },
+                      "memory_total": {
+                        "title": "Memory Total",
+                        "type": "integer"
+                      },
+                      "memory_usage_percentage": {
+                        "title": "Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "service_memory_percentage": {
+                        "title": "Service Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "disk_total": {
+                        "title": "Disk Total",
+                        "type": "integer"
+                      },
+                      "disk_usage_percentage": {
+                        "title": "Disk Usage Percentage",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "uptime",
+                      "logical_cpus",
+                      "physical_cpus",
+                      "cpu_percentages",
+                      "service_cpu_percentage",
+                      "memory_total",
+                      "memory_usage_percentage",
+                      "service_memory_percentage",
+                      "disk_total",
+                      "disk_usage_percentage"
+                    ],
+                    "title": "IntersectCoreStatus",
+                    "type": "object"
+                  },
+                  "TransferRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Set by the Campaign editor for a direct Auto Focus to Globus Transfer connection. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "description": "Leave blank for a linked Auto Focus or the local picker. An exact completed session ID requests a folder transfer to VT ARC.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "TransferRequest",
+                    "type": "object"
+                  },
+                  "TransferResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "task_id": {
+                        "default": "",
+                        "title": "Task Id",
+                        "type": "string"
+                      },
+                      "arc_path": {
+                        "default": "",
+                        "title": "Arc Path",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "status"
+                    ],
+                    "title": "TransferResult",
+                    "type": "object"
+                  }
+                },
+                "messageTraits": {
+                  "commonHeaders": {
+                    "userspaceHeaders": {
+                      "description": "ALL request/response/command messages must contain this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "campaign_id": {
+                          "description": "ID associated with a campaign",
+                          "title": "Campaign Id",
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "description": "ID associated with a specific request message and response message sequence",
+                          "title": "Request Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "destination": {
+                          "description": "destination of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Destination",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "description": "Name of capability and operation we want to call, in the format ${CAPABILITY_NAME}.${FUNCTION_NAME}",
+                          "title": "Operation Id",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "has_error": {
+                          "description": "If this value is True, the payload will contain the error message (a string)",
+                          "title": "Has Error",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "campaign_id",
+                        "request_id",
+                        "source",
+                        "destination",
+                        "created_at",
+                        "sdk_version",
+                        "operation_id"
+                      ],
+                      "title": "UserspaceMessageHeaders",
+                      "type": "object"
+                    },
+                    "eventHeaders": {
+                      "description": "ALL event messages must include this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "capability_name": {
+                          "description": "The name of the capability which emitted the event originally.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Capability Name",
+                          "type": "string"
+                        },
+                        "event_name": {
+                          "description": "The name of the event that was emitted, namespaced to the capability.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Event Name",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "source",
+                        "created_at",
+                        "sdk_version",
+                        "capability_name",
+                        "event_name"
+                      ],
+                      "title": "EventMessageHeaders",
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "id": 36001,
+            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+          },
+          "endpoint_channel": {
+            "publish": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/TransferResult"
+                }
+              },
+              "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+            },
+            "subscribe": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/TransferRequest"
+                }
+              },
+              "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+            }
+          },
+          "manual_input_values": {
+            "session_id": ""
+          }
+        },
+        {
+          "id": "74fecd7d-e156-4e30-b246-5ceacd2bf350",
+          "hierarchy": "renderer",
+          "capability": "Renderer",
+          "operation_id": "text-renderer",
+          "task_dependencies": [
+            "b2c02a1f-fc82-4350-878e-3df6a25b48e9"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 960,
+            "y": 120
+          },
+          "manual_input_values": {
+            "__visualization_name": "Raman response",
+            "__visualization_config": {
+              "input_mappings": {
+                "text": {
+                  "sourceNodeId": "b2c02a1f-fc82-4350-878e-3df6a25b48e9",
+                  "sourcePath": "message"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "group_dependencies": [],
+      "objectives": [],
+      "ui_edges": [
+        {
+          "id": "48521171-0a46-4515-a3fc-03f9194bc0e5",
+          "source": "3aee73aa-2e31-405e-86bf-3ba1b9d4a4ac",
+          "target": "b2c02a1f-fc82-4350-878e-3df6a25b48e9",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "isDependencyEdge": true,
+            "data_mapping": []
+          }
+        },
+        {
+          "id": "02fec352-6ce9-4180-99da-fe7afaaf428e",
+          "source": "b2c02a1f-fc82-4350-878e-3df6a25b48e9",
+          "target": "74fecd7d-e156-4e30-b246-5ceacd2bf350",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "data_mapping": [
+              {
+                "source_parameter": "message",
+                "target_parameter": "text"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "objectives": null,
+  "inputs": [],
+  "outputs": []
+}

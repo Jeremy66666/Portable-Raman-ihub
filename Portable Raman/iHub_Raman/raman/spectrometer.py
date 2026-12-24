@@ -59,13 +59,19 @@ class Power(Enum):
         return power
 
 
-def clean_manual_off(steps, power):
+def clean_manual_off(steps, power, *, final_focus=False):
     """Require an uninterrupted OFF sequence in addition to a successful SDK reply."""
     events = [s.partition(" ms ")[2] for s in steps]
-    if (events.count("OFF command accepted") != 1 or
-            any(e.startswith("ERROR") for e in events)):
+    off = "OFF command accepted"
+    if off not in events or any(e.startswith("ERROR") for e in events):
         return False
-    tail = events[events.index("OFF command accepted")+1:]
+    index = events.index(off)
+    # A planned pair precedes all reads. A resend after any reading is a fault.
+    paired = (final_focus and index > 0 and events[index-1] == "Auto Focus final frame acquired"
+              and events[index+1:index+2] == [off])
+    if events.count(off) != (2 if paired else 1):
+        return False
+    tail = events[index+1:]
     reads = [e for e in tail if e.startswith("getLDPowerEnable=")]
     return (len(reads) >= 2 and all(e == "getLDPowerEnable=0" for e in reads)
             and (power is Power.LOW or
@@ -180,10 +186,16 @@ class _Bridge:
             raise InterruptedError("Stopped before manual enable.")
         final_index = getattr(frames, "focus_final_index", None)
         terminal_received = False
-        if final_index is not None and (type(final_index) is not int or final_index < 1 or power is not Power.LOW):
-            raise RuntimeError("Invalid Auto Focus final frame index.")
         dark = power is None
-        command = "PREVIEW_DARK" if dark else "MANUAL_" + Power.require(power).name
+        if final_index is not None:
+            plan = frames.plan.validate()
+            if (type(final_index) is not int or final_index != plan.exposure_count
+                    or power is not plan.preset or info["exposure_us"] != plan.integration_ms * 1000
+                    or info["cycle_us"] != (plan.integration_ms + 100) * 1000):
+                raise RuntimeError("Auto Focus preset, timing or frame budget changed.")
+            command = f"FOCUS_{power.name} {plan.integration_ms} {final_index}"
+        else:
+            command = "PREVIEW_DARK" if dark else "MANUAL_" + Power.require(power).name
         self._proc.stdin.write((command + "\n").encode("ascii"))
         self._proc.stdin.flush()
         acknowledged = False
@@ -230,6 +242,8 @@ class _Bridge:
                 if pending is None:
                     pending = frames.request()
                     if pending is not None:
+                        if final_index is not None and (type(pending) is not int or not 1 <= pending <= final_index):
+                            raise RuntimeError("Invalid Auto Focus frame number.")
                         reply = b"FRAME_LAST\n" if pending == final_index else b"FRAME\n"
                 if cancel():
                     self.stop()
@@ -243,10 +257,16 @@ class _Bridge:
 
         while True:
             message = self.receive(timeout=2.5, supervise=supervise, manual_stop=cancel)
+            if final_index is not None and ("focus_frame" in message or message.get("manual_on") is True):
+                if (type(message.get("focus_limit")) is not int or message["focus_limit"] != final_index
+                        or type(message.get("integration_ms")) is not int
+                        or message["integration_ms"] != plan.integration_ms):
+                    raise RuntimeError("Auto Focus timing or frame budget readback mismatch.")
             if "focus_frame" in message:
                 pixels = message["focus_frame"]
                 if (not acknowledged or terminal_received or final_index is None or pending != final_index
-                        or message.get("laser_off") is not True or message.get("power_code") != 1
+                        or message.get("laser_off") is not True or type(message.get("power_code")) is not int
+                        or message["power_code"] != power.value[0]
                         or not isinstance(pixels, list) or len(pixels) != 2048
                         or any(type(p) is not int or not 0 <= p <= info["saturation"] for p in pixels)):
                     raise RuntimeError("Unexpected final Auto Focus frame.")
@@ -267,7 +287,8 @@ class _Bridge:
                 if message.get("laser_off") is not True or (
                         dark and message.get("dark_preview_done") is not True):
                     raise RuntimeError("Manual shutdown was not acknowledged.")
-                if not dark and not clean_manual_off(message.get("steps") or [], power):
+                if not dark and not clean_manual_off(message.get("steps") or [], power,
+                                                     final_focus=terminal_received):
                     raise RuntimeError("Incomplete manual shutdown verification.")
                 if failure is not None:
                     raise _StoppedWithLaserOff(f"{str(failure).rstrip('.')}. Final SDK readback OFF.") from failure
@@ -383,7 +404,7 @@ class Spectrometer:
         self._request(b"VERIFY_OFF\n")
 
     def configure_integration(self, ms):
-        """Configure a manual or dark session while disabled. Verify both SDK values."""
+        """Configure detector timing while disabled. Verify both SDK values."""
         ms = validate_integration(ms)
         self._request(f"INTEGRATION_MS {ms}\n".encode("ascii"), integration=ms)
 

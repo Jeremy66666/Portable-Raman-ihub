@@ -4,6 +4,7 @@ import math
 
 from . import focus
 from .motion import COUNTS_PER_MM, LEGACY_MAX_MM, POSITION_TOLERANCE, SERIALS, at_z_home
+from .spectrometer import Power, validate_integration
 
 
 @dataclass(frozen=True)
@@ -15,7 +16,26 @@ class ZeroPlan:
     nx: int = field(default=1, init=False)
     ny: int = field(default=1, init=False)
     focus_mode: str = focus.MODE
-    clearance: float = field(default=0., init=False)
+    # An absolute move needs the same encoder allowance at both boundaries.
+    # Z=0 is sampled directly after Home, never requested as a parking move.
+    clearance: float = field(default=POSITION_TOLERANCE / COUNTS_PER_MM, init=False)
+    # Store the SDK preset name so asdict() stays JSON serializable.
+    power: str = "LOW"
+    integration_ms: int = 100
+
+    @property
+    def preset(self):
+        if type(self.power) is not str or self.power not in Power.__members__:
+            raise ValueError("Choose Low, Medium or High for Auto Focus.")
+        return Power[self.power]
+
+    @property
+    def illumination_mode(self):
+        return "continuous_" + self.preset.name.lower()
+
+    @property
+    def settings_label(self):
+        return f"{self.preset.label} · {self.preset.value[1]} mW nominal · {self.integration_ms} ms/frame"
 
     @property
     def locked_xy(self):
@@ -48,8 +68,8 @@ class ZeroPlan:
 
     @property
     def light_timeout_s(self):
-        # Software watchdog only. Includes repositioning and detector overhead.
-        return 30 + 3 * self.exposure_count
+        # Keep the original allowance for moves and add only extra detector time.
+        return 30 + math.ceil((2900 + self.integration_ms) * self.exposure_count / 1000)
 
     def coarse_counts(self):
         span = self.last_count - self.first_count
@@ -61,6 +81,10 @@ class ZeroPlan:
         return points + [self.last_target_count]
 
     def validate(self, rows=None):
+        Power.require(self.preset)
+        if type(self.integration_ms) is not int:
+            raise ValueError("Enter a whole number of milliseconds for Auto Focus.")
+        validate_integration(self.integration_ms)
         if self.focus_mode != focus.MODE:
             raise ValueError("This station supports only automatic multi-metric focus.")
         if (set(self.origin) != set(SERIALS) or
@@ -79,6 +103,9 @@ class ZeroPlan:
             raise ValueError("Enter a verified positive Z stop within the 20 mm software cap and a step of 0.02–0.10 mm.")
         if not 4 <= self.intervals <= 500:
             raise ValueError("Use 4–500 coarse intervals. Do not widen travel to meet this requirement.")
+        # Preserve the maximum watchdog duration of the original 513-frame plan.
+        if self.light_timeout_s > 30 + 3 * 513:
+            raise ValueError("Search exceeds the 1569 s watchdog limit. Shorten integration or reduce the number of positions.")
         self.coarse_counts()  # validate the inset endpoint before approving any motion
         if rows is not None:
             for a, serial in SERIALS.items():
@@ -160,7 +187,9 @@ def search(plan, move, shot, report):
     measured_coarse = sweep("coarse", coarse)
     i = focus.choose(measured_coarse, coarse=True)
     coarse_z, coarse_peak = measured_coarse[i]
-    lo, hi = coarse[i - 1], coarse[i + 1]
+    # A fresh Home can supply the first sample at zero. A fine pass moves
+    # back from above, so keep its first absolute move inside the same margin.
+    lo, hi = max(coarse[i - 1], POSITION_TOLERANCE), coarse[i + 1]
     fine = [lo + round((hi - lo) * j / 10) for j in range(11)]
     report(message=f"Refining the strongest response between {lo/COUNTS_PER_MM:.5f} "
                    f"and {hi/COUNTS_PER_MM:.5f} mm.")

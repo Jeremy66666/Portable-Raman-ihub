@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from raman import workflow as w
 from raman.controller import Controller
-from raman.ihub import schema, Request
+from raman.ihub import GlobusTransfer, Raman, schema
 from raman import motion, transfer
 
 
@@ -208,14 +208,18 @@ class WorkflowTests(unittest.TestCase):
              patch("raman.transfer.upload",side_effect=RuntimeError('offline')) as upload:
             result=self.ctl.start(code)
             self.ctl.thread.join(4)
+            self.assertEqual(self.ctl.snapshot()['state'],"SAVED_LOCAL")
+            upload.assert_not_called()
+            folder=self.base/result['session_id']
+            self.ctl.retry(folder)
+            self.ctl.thread.join(4)
             self.assertEqual(self.ctl.snapshot()['state'],"UPLOAD_PENDING")
             upload.assert_called_once()
-            folder=self.base/result['session_id']
             self.assertTrue((folder/"completion.json").exists())
             with self.assertRaises(RuntimeError):
                 self.ctl.start(code)
         with patch("raman.transfer.upload",return_value=dict(task_id="abc",status="SUCCEEDED",
-                   destination=transfer.DESTINATION+"mock.zip")):
+                   destination=transfer.DESTINATION+folder.name+"/")):
             self.ctl.retry(folder)
             self.ctl.thread.join(4)
             self.assertEqual(self.ctl.snapshot()['state'],"SUCCEEDED")
@@ -233,8 +237,22 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.approve()
 
-    def test_ihub_schema_rejects_position_or_power(self):
-        self.assertEqual(set(schema()['capabilities']['Portable_Raman']['endpoints']),
-                          {'get_status','simulate','start_scan','stop_scan'})
-        with self.assertRaises(ValueError):
-            Request(run_code="R-12345678AB",z=8,power='HIGH')
+    def test_ihub_optional_link_and_session_id(self):
+        doc = schema(Raman)
+        endpoints = doc['capabilities']['Portable_Raman']['endpoints']
+        self.assertEqual(set(endpoints), {'open_controller','auto_focus'})
+        self.assertNotIn("payload", endpoints["open_controller"]["subscribe"]["message"])
+        payload = endpoints["auto_focus"]["subscribe"]["message"]["payload"]
+        request = doc["components"]["schemas"][payload["$ref"].split("/")[-1]]
+        self.assertFalse(request["additionalProperties"])
+        self.assertEqual(set(request["properties"]), {"focus_id"})
+        self.assertEqual(request["properties"]["focus_id"]["default"], "")
+        doc = schema(GlobusTransfer)
+        transfer = doc['capabilities']['Globus_Transfer']['endpoints']
+        self.assertEqual(set(transfer), {"globus_transfer"})
+        payload = transfer["globus_transfer"]["subscribe"]["message"]["payload"]
+        request = doc["components"]["schemas"][payload["$ref"].split("/")[-1]]
+        self.assertFalse(request["additionalProperties"])
+        self.assertEqual(set(request["properties"]), {"session_id", "focus_id"})
+        self.assertEqual(request["properties"]["focus_id"]["default"], "")
+        self.assertEqual(request["properties"]["session_id"]["default"], "")

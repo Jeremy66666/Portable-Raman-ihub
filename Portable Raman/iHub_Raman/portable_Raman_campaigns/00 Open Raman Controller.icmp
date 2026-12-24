@@ -1,19 +1,19 @@
 {
-  "id": "875636aa-4810-427d-960c-1d843b66eecf",
-  "run_id": "64772eb6-69f6-4362-931a-7b2b5c83d587",
-  "name": "03 Raman Start Scan",
+  "id": "6934826d-fe7b-454e-91f0-98307501a969",
+  "run_id": "c25d1169-2990-4de9-8549-a4b2c0a64836",
+  "name": "00 Open Raman Controller",
   "user": "system",
-  "description": "Start a live scan. Approve the scan on the instrument computer and enter the one-time code in the run_code field under Custom. Set Campaign iterations to 1. Use Raman Status to check scan progress and transfer results.",
+  "description": "Show the Raman Controller on the instrument PC. This does not open USB devices, start a scan, move a stage or change laser power. Run once per request.",
   "selected_broker_id": "2",
   "task_groups": [
     {
-      "id": "14bff4aa-e2e4-46f0-9e9d-9719ed63fc75",
+      "id": "8d9f7d00-f26b-4456-aec3-9e91c1e48543",
       "tasks": [
         {
-          "id": "bcfedaa1-89bc-4854-9099-4232628d3489",
+          "id": "61fa796b-d082-4799-86f2-0445ca9eeca7",
           "hierarchy": "capability",
           "capability": "Portable_Raman",
-          "operation_id": "start_scan",
+          "operation_id": "open_controller",
           "task_dependencies": [],
           "event_name": null,
           "input": null,
@@ -33,7 +33,7 @@
             "lifecycle_error_at": null,
             "endpoints_schema": {
               "endpoints": {
-                "get_status": {
+                "auto_focus": {
                   "publish": {
                     "message": {
                       "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
@@ -45,7 +45,7 @@
                         "$ref": "#/components/schemas/Result"
                       }
                     },
-                    "description": "Read the last station update, point count and Globus receipt."
+                    "description": "Open local settings. Save locally unless connected to Globus Transfer."
                   },
                   "subscribe": {
                     "message": {
@@ -53,12 +53,15 @@
                       "contentType": "application/json",
                       "traits": {
                         "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Annotated"
                       }
                     },
-                    "description": "Read the last station update, point count and Globus receipt."
+                    "description": "Open local settings. Save locally unless connected to Globus Transfer."
                   }
                 },
-                "simulate": {
+                "open_controller": {
                   "publish": {
                     "message": {
                       "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
@@ -70,7 +73,7 @@
                         "$ref": "#/components/schemas/Result"
                       }
                     },
-                    "description": "Start a 2 x 2 software-only run. No USB or upload."
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
                   },
                   "subscribe": {
                     "message": {
@@ -80,60 +83,7 @@
                         "$ref": "#/components/messageTraits/commonHeaders"
                       }
                     },
-                    "description": "Start a 2 x 2 software-only run. No USB or upload."
-                  }
-                },
-                "start_scan": {
-                  "publish": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      },
-                      "payload": {
-                        "$ref": "#/components/schemas/Result"
-                      }
-                    },
-                    "description": "Start the approved local plan once. Query get_status for completion."
-                  },
-                  "subscribe": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      },
-                      "payload": {
-                        "$ref": "#/components/schemas/Request"
-                      }
-                    },
-                    "description": "Start the approved local plan once. Query get_status for completion."
-                  }
-                },
-                "stop_scan": {
-                  "publish": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      },
-                      "payload": {
-                        "$ref": "#/components/schemas/Result"
-                      }
-                    },
-                    "description": "Cancel acquisition or revoke an unused approval. Verify shutdown locally."
-                  },
-                  "subscribe": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      }
-                    },
-                    "description": "Cancel acquisition or revoke an unused approval. Verify shutdown locally."
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
                   }
                 }
               },
@@ -142,7 +92,7 @@
                 "type": "string",
                 "title": "Status"
               },
-              "description": "Autofocus at each XY position and submit completed spectroscopy data to Globus.",
+              "description": "Open the local controller or review Auto Focus.",
               "components": {
                 "schemas": {
                   "IntersectCoreStatus": {
@@ -208,68 +158,31 @@
                     "title": "IntersectCoreStatus",
                     "type": "object"
                   },
+                  "Annotated": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Set by the Campaign editor for a direct Auto Focus to Globus Transfer connection. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "FocusRequest",
+                    "type": "object"
+                  },
                   "Result": {
                     "properties": {
-                      "state": {
-                        "title": "State",
-                        "type": "string"
-                      },
                       "message": {
                         "title": "Message",
                         "type": "string"
-                      },
-                      "session_id": {
-                        "title": "Session Id",
-                        "type": "string"
-                      },
-                      "point": {
-                        "title": "Point",
-                        "type": "integer"
-                      },
-                      "total": {
-                        "title": "Total",
-                        "type": "integer"
-                      },
-                      "simulated": {
-                        "title": "Simulated",
-                        "type": "boolean"
-                      },
-                      "task_id": {
-                        "title": "Task Id",
-                        "type": "string"
-                      },
-                      "destination": {
-                        "title": "Destination",
-                        "type": "string"
                       }
                     },
                     "required": [
-                      "state",
-                      "message",
-                      "session_id",
-                      "point",
-                      "total",
-                      "simulated",
-                      "task_id",
-                      "destination"
+                      "message"
                     ],
                     "title": "Result",
-                    "type": "object"
-                  },
-                  "Request": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "run_code": {
-                        "description": "One-time code from the local Raman station",
-                        "pattern": "^R-[0-9A-F]{10}$",
-                        "title": "Run Code",
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "run_code"
-                    ],
-                    "title": "Request",
                     "type": "object"
                   }
                 },
@@ -416,7 +329,7 @@
                   "$ref": "#/components/schemas/Result"
                 }
               },
-              "description": "Start the approved local plan once. Query get_status for completion."
+              "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
             },
             "subscribe": {
               "message": {
@@ -424,25 +337,19 @@
                 "contentType": "application/json",
                 "traits": {
                   "$ref": "#/components/messageTraits/commonHeaders"
-                },
-                "payload": {
-                  "$ref": "#/components/schemas/Request"
                 }
               },
-              "description": "Start the approved local plan once. Query get_status for completion."
+              "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
             }
-          },
-          "manual_input_values": {
-            "run_code": ""
           }
         },
         {
-          "id": "ed1aa80e-9a78-4577-aedf-2ceccf1c0ba5",
+          "id": "d60286dd-e1a2-4409-ad82-a8ccd107497f",
           "hierarchy": "renderer",
           "capability": "Renderer",
           "operation_id": "text-renderer",
           "task_dependencies": [
-            "bcfedaa1-89bc-4854-9099-4232628d3489"
+            "61fa796b-d082-4799-86f2-0445ca9eeca7"
           ],
           "event_name": null,
           "input": null,
@@ -457,7 +364,7 @@
             "__visualization_config": {
               "input_mappings": {
                 "text": {
-                  "sourceNodeId": "bcfedaa1-89bc-4854-9099-4232628d3489",
+                  "sourceNodeId": "61fa796b-d082-4799-86f2-0445ca9eeca7",
                   "sourcePath": "message"
                 }
               }
@@ -469,9 +376,9 @@
       "objectives": [],
       "ui_edges": [
         {
-          "id": "f408fb61-665d-476b-8224-9cb9cd46c12b",
-          "source": "bcfedaa1-89bc-4854-9099-4232628d3489",
-          "target": "ed1aa80e-9a78-4577-aedf-2ceccf1c0ba5",
+          "id": "2e8c8b7e-797d-423f-b5d4-e474e6d1974e",
+          "source": "61fa796b-d082-4799-86f2-0445ca9eeca7",
+          "target": "d60286dd-e1a2-4409-ad82-a8ccd107497f",
           "sourceHandle": "output-right",
           "targetHandle": "input-left",
           "data": {

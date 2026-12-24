@@ -31,7 +31,7 @@ const REFERENCES = {
 // Use the active route's project ID. Never mutate shared SWR results or local storage.
 function launcherRows(portable, broker, rows) {
   return rows.filter(row => portable
-    ? String(row.brokerId) === broker && row.capabilityName === 'Portable_Raman'
+    ? String(row.brokerId) === broker && ['Portable_Raman', 'Globus_Transfer'].includes(row.capabilityName)
     : String(row.brokerId) !== broker);
 }
 
@@ -49,13 +49,57 @@ function selectedBroker(portable, broker, model) {
 function services(portable, broker, id, rows) {
   if (!portable) return String(id) === broker ? [] : rows;
   if (String(id) !== broker) return [];
-  return rows.filter(row => String(row.broker_id) === broker && row.name === 'portable-raman');
+  return rows.filter(row => String(row.broker_id) === broker &&
+    ['portable-raman', 'raman-globus-transfer'].includes(row.name));
 }
 
 function capabilities(portable, broker, rows) {
   if (!portable) return rows;
-  return rows.filter(row => row.name === 'Portable_Raman' &&
+  return rows.filter(row => ['Portable_Raman', 'Globus_Transfer'].includes(row.name) &&
     (row.broker_id == null || String(row.broker_id) === broker));
+}
+
+// iHub sends an empty data_mapping for a newly drawn wire. Pair the two
+// requests at execution time so independent Campaigns cannot share an upload.
+function bindFocusTransfer(portable, broker, selected, campaign, newId) {
+  if (!portable || String(selected) !== broker) return campaign;
+  const run = structuredClone(campaign);
+  const endpoint = (task, name, op) => task?.hierarchy === 'capability' &&
+    task.capability === name && task.operation_id === op &&
+    task.capability_metadata?.name === name && String(task.capability_metadata.broker_id) === broker;
+  const focus = task => endpoint(task, 'Portable_Raman', 'auto_focus');
+  const transfer = task => endpoint(task, 'Globus_Transfer', 'globus_transfer');
+  for (const group of run.task_groups) {
+    const tasks = new Map(group.tasks.map(task => [task.id, task]));
+    for (const task of tasks.values()) {
+      if ((focus(task) || transfer(task)) && task.manual_input_values?.focus_id)
+        throw Error('Leave focus_id blank. Link Auto Focus directly to Globus Transfer.');
+    }
+    // Match the editor's logical endpoints even when the wire is drawn backwards.
+    const wires = [];
+    for (const {source, target, sourceHandle, targetHandle, data} of group.ui_edges ?? []) {
+      const reverse = sourceHandle === 'input-left' && targetHandle === 'output-right';
+      if (!reverse && !(sourceHandle === 'output-right' && targetHandle === 'input-left') &&
+          !(sourceHandle == null && targetHandle == null)) continue;
+      const from = tasks.get(reverse ? target : source);
+      const to = tasks.get(reverse ? source : target);
+      const inputs = (data?.data_mapping ?? []).map(m => m.target_parameter);
+      if ((focus(to) || transfer(to)) && inputs.includes('focus_id'))
+        throw Error('Remove the focus_id mapping. The wire supplies it automatically.');
+      if (from && to) wires.push({from, to, inputs, dependency:data?.isDependencyEdge !== false});
+    }
+    for (const {from, to, dependency} of wires) {
+      if (!dependency || !focus(from) || !transfer(to) || !to.task_dependencies?.includes(from.id)) continue;
+      if (from.manual_input_values?.focus_id || to.manual_input_values?.focus_id)
+        throw Error('Connect one Auto Focus to one Globus Transfer per measurement.');
+      if (to.manual_input_values?.session_id || wires.some(w => w.to === to && w.inputs.includes('session_id')))
+        throw Error('Clear session_id to upload this Auto Focus run, or disconnect the wire to transfer an existing session.');
+      const focus_id = newId();
+      from.manual_input_values = {...from.manual_input_values, focus_id};
+      to.manual_input_values = {...to.manual_input_values, focus_id};
+    }
+  }
+  return run;
 }
 
 function sha(content) {
@@ -81,6 +125,13 @@ function transform(name, source, broker) {
 
   let out = source;
   const change = (marker, replacement) => { out = replaceOne(out, marker, replacement); };
+
+  // The editor has already resolved file/code inputs and removed selected_broker_id.
+  // The second argument is the actual broker selected for this POST.
+  const start = 'async function oi(e,t){return console.log("Running campaign..."),fetch(';
+  change(start, 'async function oi(e,t){e=' + inline(bindFocusTransfer,
+    'globalThis.location.pathname.split("/")[3]', 't,e,()=>globalThis.crypto.randomUUID().replaceAll("-","")') +
+    ';return console.log("Running campaign..."),fetch(');
 
   // Limit only this campaign's broker options. Recovery of a nonempty document
   // must never silently redirect an existing run to a different instrument.
@@ -120,8 +171,9 @@ function test(broker) {
   const stray = {brokerId:broker,capabilityName:'EBL_Digital_Twin'};
   const unrelated = {brokerId:b[2].id,capabilityName:'Other'};
   const old = {brokerId:1,capabilityName:'Portable_Raman'};
-  const all = Object.freeze([ebl,raman,old,stray,unrelated]);
-  assert.deepEqual(launcherRows(p,broker,all), [raman]);
+  const globus = {brokerId:Number(broker),capabilityName:'Globus_Transfer'};
+  const all = Object.freeze([ebl,raman,globus,old,stray,unrelated]);
+  assert.deepEqual(launcherRows(p,broker,all), [raman,globus]);
   assert.deepEqual(launcherRows(other,broker,all), [ebl,old,unrelated]);
   assert.deepEqual(launcherRows(p,broker,[ebl,old]), []);
   assert.deepEqual(brokerOptions(p,broker,b), [b[1]]);
@@ -135,12 +187,14 @@ function test(broker) {
   assert.equal(selectedBroker(p,broker,{...empty,task_groups:[{tasks:[{id:9}]}]}), '1');
   const svc = [{name:'portable-raman',broker_id:Number(broker)},
                {name:'ebl-automation',broker_id:1},{name:'ald',broker_id:broker}];
-  assert.deepEqual(services(p,broker,broker,svc), [svc[0]]);
+  svc.push({name:'raman-globus-transfer',broker_id:broker},{name:'globus-transfer',broker_id:1});
+  assert.deepEqual(services(p,broker,broker,svc), [svc[0],svc[3]]);
   assert.deepEqual(services(p,broker,'1',svc), []);
   assert.equal(services(other,broker,'1',svc), svc);
   assert.deepEqual(services(other,broker,broker,svc), []);
   const caps = [{name:'Portable_Raman',broker_id:broker},{name:'EBL'}, {name:'Portable_Raman',broker_id:1}];
-  assert.deepEqual(capabilities(p,broker,caps), [caps[0]]);
+  caps.push({name:'Globus_Transfer',broker_id:broker},{name:'Globus_Transfer',broker_id:1});
+  assert.deepEqual(capabilities(p,broker,caps), [caps[0],caps[3]]);
   assert.equal(capabilities(other,broker,caps), caps);
   assert.throws(()=>replaceOne('a','b','x'));
   assert.throws(()=>replaceOne('aa','a','x'));

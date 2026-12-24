@@ -6,12 +6,16 @@ from http.cookies import SimpleCookie
 import json
 import time
 
+from .capabilities import CAPABILITIES, RAMAN_SERVICE, TRANSFER_SERVICE
 from .start_services import DOCKER, PROJECT_PATH, _run, local_context
 
 
 # Pinned to this project's registration, never the shared development broker.
 BROKER_ID = 2
 SERVICE_ID = 16
+_STATION = dict(broker_id=BROKER_ID, organization="vtech", facility="pcl",
+                system="raman", subsystem="station")
+_SERVICES = {RAMAN_SERVICE: "Portable_Raman", TRANSFER_SERVICE: "Globus_Transfer"}
 _BROKER = f"brokers/{BROKER_ID}"
 _EXPECTED = dict(id=BROKER_ID, label="Portable Raman Broker",
                  project_id=PROJECT_PATH.rsplit("/", 1)[1],
@@ -64,17 +68,42 @@ class Hub:
             raise RuntimeError("Missing Portable Raman broker status.")
         return row["status"]
 
-    def capability(self):
-        rows = self.request("GET", f"capabilities/{SERVICE_ID}")
-        if isinstance(rows, dict):
-            rows = [rows]
-        if not isinstance(rows, list):
-            raise RuntimeError("Unexpected iHub capability response.")
-        matches = [r for r in rows if isinstance(r, dict) and r.get("name") == "Portable_Raman"
-                   and r.get("service_id") == SERVICE_ID and r.get("broker_id") == BROKER_ID]
-        if len(matches) != 1:
-            raise RuntimeError("Unexpected Portable Raman capability registration. Check the project.")
-        return matches[0]
+    def capabilities(self):
+        services = self.request("GET", f"services/{BROKER_ID}")
+        if not isinstance(services, list):
+            raise RuntimeError("Unexpected iHub services response.")
+        ids = {}
+        for service in services:
+            if not isinstance(service, dict) or not isinstance(service.get("name"), str):
+                raise RuntimeError("Invalid iHub service registration.")
+            name, sid = service["name"], service.get("id")
+            if name not in _SERVICES:
+                continue
+            if (name in ids or type(sid) is not int or sid <= 0
+                    or (name == RAMAN_SERVICE and sid != SERVICE_ID)
+                    or (name == TRANSFER_SERVICE and sid == SERVICE_ID)
+                    or any(service.get(k) != v for k, v in _STATION.items())):
+                raise RuntimeError(f"Unexpected {name} service registration. Check the station and broker.")
+            ids[name] = sid
+
+        matches = {}
+        for service, sid in ids.items():
+            rows = self.request("GET", f"capabilities/{sid}")
+            if isinstance(rows, dict):
+                rows = [rows]
+            if not isinstance(rows, list):
+                raise RuntimeError("Unexpected iHub capability response.")
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("name"), str):
+                    raise RuntimeError("Invalid iHub capability registration.")
+                name = row["name"]
+                if name not in CAPABILITIES:
+                    continue
+                if (name != _SERVICES[service] or name in matches or row.get("service_id") != sid
+                        or row.get("broker_id") != BROKER_ID):
+                    raise RuntimeError(f"Unexpected {name} registration. Check the service and broker.")
+                matches[name] = row
+        return matches
 
     def connect(self):
         self.broker()
@@ -125,6 +154,25 @@ def age(row):
         return float("inf")
 
 
+def check_capabilities(rows, *, started=None):
+    """Return the oldest heartbeat age, or the first registration issue."""
+    oldest = 0
+    for name, required in CAPABILITIES.items():
+        if name not in rows:
+            return None, f"{name} is missing from the Portable Raman broker."
+        row = rows[name]
+        elapsed = age(row)
+        if (row.get("lifecycle_error") or not -5 <= elapsed <= 125
+                or (started is not None and elapsed > time.time() - started + 2)):
+            return None, f"No current iHub heartbeat for {name}."
+        schema = row.get("endpoints_schema")
+        endpoints = schema.get("endpoints") if isinstance(schema, dict) else None
+        if not isinstance(endpoints, dict) or set(endpoints) != required:
+            return None, f"Unexpected {name} endpoints. Check the station version."
+        oldest = max(oldest, elapsed)
+    return oldest, ""
+
+
 def ensure_subscription(hub, report):
     env = local_context()
     status = hub.broker()
@@ -161,14 +209,12 @@ def wait_online(hub, report, *, started=None, timeout=75):
     env = local_context()
     deadline = time.monotonic() + timeout
     while True:
-        row = hub.capability()
-        elapsed = age(row)
-        fresh = -5 <= elapsed <= 125 and (started is None or elapsed <= time.time() - started + 2)
-        if not row.get("lifecycle_error") and fresh and hub.broker() == "connected":
+        elapsed, issue = check_capabilities(hub.capabilities(), started=started)
+        if not issue and hub.broker() == "connected":
             consumers, pending = subscription(env)
             if consumers and pending == 0:
-                report(f"Portable_Raman ONLINE in iHub. Last update {max(0, elapsed):.0f} s ago.")
+                report(f"{', '.join(CAPABILITIES)} ONLINE in iHub. Oldest update {elapsed:.0f} s ago.")
                 return
         if time.monotonic() >= deadline:
-            raise RuntimeError("No recent Portable_Raman status in iHub. Check INTERSECT Servers.")
+            raise RuntimeError(issue or "Portable Raman broker or subscription not ready. Check INTERSECT Servers.")
         time.sleep(1)

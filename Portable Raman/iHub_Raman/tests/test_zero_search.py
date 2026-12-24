@@ -105,13 +105,15 @@ class ZeroSearchTests(unittest.TestCase):
         self.assertEqual(self.stage.home_calls, 1)
         self.assertEqual(self.sensor.lights[0], 0)
         self.assertEqual(self.phases, ["coarse"]*31 + ["fine"]*11 + ["point"])
-        for i, z in enumerate(self.sensor.lights[:31]):
-            self.assertAlmostEqual(z, i*.04, delta=.00004)
+        for count, z in zip(self.plan.coarse_counts(), self.sensor.lights[:31]):
+            self.assertAlmostEqual(z, count / w.COUNTS_PER_MM, delta=.00004)
         self.assertTrue(all(a == "Z" and 0 <= z <= 1.2 for a, z in self.stage.moves))
-        self.assertEqual(self.stage.pos, dict(X=0., Y=0., Z=0.))
+        self.assertEqual(self.stage.pos, dict(X=0., Y=0., Z=self.plan.clearance))
         result = json.loads((self.folder/"completion.json").read_text(encoding="utf-8"))
         self.assertEqual(result["plan"]["focus_mode"], "multi_metric")
         summary = result["zero_search"]
+        self.assertEqual(summary["returned_z_mm"], self.plan.clearance)
+        self.assertAlmostEqual(self.plan.clearance * w.COUNTS_PER_MM, 35)
         self.assertAlmostEqual(summary["confirmed_z_mm"], .654, delta=.01)
         self.assertLess(0., summary["first_detection_mm"])
         self.assertLess(summary["first_detection_mm"], summary["confirmed_z_mm"])
@@ -139,12 +141,12 @@ class ZeroSearchTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 replace(plan,**change).validate()
 
-    def test_first_light_is_at_requested_start_and_zero_is_only_for_return(self):
+    def test_first_light_is_at_requested_start_and_park_has_a_lower_margin(self):
         self.plan=ZeroPlan(dict(X=0.,Y=0.,Z=0.),1.2,start=.1)
         self.acquire("normal")
         self.assertAlmostEqual(self.sensor.lights[0],.1,delta=.00004)
         self.assertTrue(all(.1<=z<=1.2 for z in self.sensor.lights))
-        self.assertEqual(self.stage.moves[-1],("Z",0.))
+        self.assertEqual(self.stage.moves[-1],("Z",self.plan.clearance))
         self.assertEqual(len(self.sensor.lights),self.plan.exposure_count)
 
     def test_unconfirmed_peaks_or_invalid_readings_never_complete(self):

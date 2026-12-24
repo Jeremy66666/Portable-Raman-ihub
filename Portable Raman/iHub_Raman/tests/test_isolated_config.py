@@ -51,14 +51,14 @@ class IsolatedConfigTests(unittest.TestCase):
                 ihub.broker()
 
     def test_globus_route_and_registration_must_match(self):
-        source, client = str(uuid.uuid4()), str(uuid.uuid4())
+        source, image = str(uuid.uuid4()), "sha256:" + "a"*64
         registration = self.root / "Globus Connect/client-id.txt"
         registration.parent.mkdir()
         registration.write_text(source, encoding="utf-8")
         route = dict(source_collection=source, destination_collection=transfer.ARC,
-                     destination_path=transfer.DESTINATION, client_id=client)
+                     destination_path=transfer.DESTINATION, pcl_image_id=image)
         transfer.CONFIG.write_text(json.dumps(route), encoding="utf-8")
-        self.assertEqual(transfer._settings(), (source, client))
+        self.assertEqual(transfer._settings(), (source, image))
         for change in (dict(destination_path="/other/"), dict(source_collection=str(uuid.uuid4())),
                        dict(destination_collection=str(uuid.uuid4()))):
             transfer.CONFIG.write_text(json.dumps(dict(route, **change)), encoding="utf-8")

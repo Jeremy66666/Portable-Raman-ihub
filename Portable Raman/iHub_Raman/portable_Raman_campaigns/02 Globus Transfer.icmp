@@ -1,19 +1,19 @@
 {
-  "id": "7d2c08b3-6467-4344-abca-651dd511c5d8",
-  "run_id": "3167b085-a693-4d4a-99de-9253a365455f",
-  "name": "01 Raman Status",
+  "id": "1f3b8f2c-1778-4b50-8c28-1c865b39134c",
+  "run_id": "bb259730-71c2-46b1-a14f-98de3518160d",
+  "name": "02 Globus Transfer",
   "user": "system",
-  "description": "Check instrument status, scan progress and Globus transfer results.",
+  "description": "Leave session_id blank to choose a measurement on the instrument PC. Enter an exact completed session ID to queue or resume its transfer to VT ARC. Only SUCCEEDED confirms delivery.",
   "selected_broker_id": "2",
   "task_groups": [
     {
-      "id": "da3fe481-230d-4b48-890d-92c13e1c49d5",
+      "id": "2bdc5808-293c-4552-b323-321e674bc0b8",
       "tasks": [
         {
-          "id": "4010c373-1bdc-4138-b852-b5abfe6320d1",
+          "id": "45569dce-81f6-499f-a42c-ab19f1773fb5",
           "hierarchy": "capability",
-          "capability": "Portable_Raman",
-          "operation_id": "get_status",
+          "capability": "Globus_Transfer",
+          "operation_id": "globus_transfer",
           "task_dependencies": [],
           "event_name": null,
           "input": null,
@@ -24,16 +24,16 @@
             "y": 120
           },
           "capability_metadata": {
-            "name": "Portable_Raman",
+            "name": "Globus_Transfer",
             "created_at": "2026-12-21T17:50:48.114760",
             "broker_id": 2,
-            "service_id": 16,
+            "service_id": 17,
             "last_lifecycle_message": "2026-12-21T18:46:43.440860",
             "lifecycle_error": null,
             "lifecycle_error_at": null,
             "endpoints_schema": {
               "endpoints": {
-                "get_status": {
+                "globus_transfer": {
                   "publish": {
                     "message": {
                       "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
@@ -42,60 +42,10 @@
                         "$ref": "#/components/messageTraits/commonHeaders"
                       },
                       "payload": {
-                        "$ref": "#/components/schemas/Result"
+                        "$ref": "#/components/schemas/TransferResult"
                       }
                     },
-                    "description": "Read the last station update, point count and Globus receipt."
-                  },
-                  "subscribe": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      }
-                    },
-                    "description": "Read the last station update, point count and Globus receipt."
-                  }
-                },
-                "simulate": {
-                  "publish": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      },
-                      "payload": {
-                        "$ref": "#/components/schemas/Result"
-                      }
-                    },
-                    "description": "Start a 2 x 2 software-only run. No USB or upload."
-                  },
-                  "subscribe": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      }
-                    },
-                    "description": "Start a 2 x 2 software-only run. No USB or upload."
-                  }
-                },
-                "start_scan": {
-                  "publish": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      },
-                      "payload": {
-                        "$ref": "#/components/schemas/Result"
-                      }
-                    },
-                    "description": "Start the approved local plan once. Query get_status for completion."
+                    "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
                   },
                   "subscribe": {
                     "message": {
@@ -105,35 +55,10 @@
                         "$ref": "#/components/messageTraits/commonHeaders"
                       },
                       "payload": {
-                        "$ref": "#/components/schemas/Request"
+                        "$ref": "#/components/schemas/TransferRequest"
                       }
                     },
-                    "description": "Start the approved local plan once. Query get_status for completion."
-                  }
-                },
-                "stop_scan": {
-                  "publish": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      },
-                      "payload": {
-                        "$ref": "#/components/schemas/Result"
-                      }
-                    },
-                    "description": "Cancel acquisition or revoke an unused approval. Verify shutdown locally."
-                  },
-                  "subscribe": {
-                    "message": {
-                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
-                      "contentType": "application/json",
-                      "traits": {
-                        "$ref": "#/components/messageTraits/commonHeaders"
-                      }
-                    },
-                    "description": "Cancel acquisition or revoke an unused approval. Verify shutdown locally."
+                    "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
                   }
                 }
               },
@@ -142,7 +67,7 @@
                 "type": "string",
                 "title": "Status"
               },
-              "description": "Autofocus at each XY position and submit completed spectroscopy data to Globus.",
+              "description": "Review the current transfer plan or transfer completed measurements to VT ARC.",
               "components": {
                 "schemas": {
                   "IntersectCoreStatus": {
@@ -208,68 +133,58 @@
                     "title": "IntersectCoreStatus",
                     "type": "object"
                   },
-                  "Result": {
+                  "TransferRequest": {
+                    "additionalProperties": false,
                     "properties": {
-                      "state": {
-                        "title": "State",
+                      "focus_id": {
+                        "default": "",
+                        "description": "Set by the Campaign editor for a direct Auto Focus to Globus Transfer connection. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
                         "type": "string"
                       },
+                      "session_id": {
+                        "default": "",
+                        "description": "Leave blank for a linked Auto Focus or the local picker. An exact completed session ID requests a folder transfer to VT ARC.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "TransferRequest",
+                    "type": "object"
+                  },
+                  "TransferResult": {
+                    "properties": {
                       "message": {
                         "title": "Message",
                         "type": "string"
                       },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      },
                       "session_id": {
+                        "default": "",
                         "title": "Session Id",
                         "type": "string"
                       },
-                      "point": {
-                        "title": "Point",
-                        "type": "integer"
-                      },
-                      "total": {
-                        "title": "Total",
-                        "type": "integer"
-                      },
-                      "simulated": {
-                        "title": "Simulated",
-                        "type": "boolean"
-                      },
                       "task_id": {
+                        "default": "",
                         "title": "Task Id",
                         "type": "string"
                       },
-                      "destination": {
-                        "title": "Destination",
+                      "arc_path": {
+                        "default": "",
+                        "title": "Arc Path",
                         "type": "string"
                       }
                     },
                     "required": [
-                      "state",
                       "message",
-                      "session_id",
-                      "point",
-                      "total",
-                      "simulated",
-                      "task_id",
-                      "destination"
+                      "status"
                     ],
-                    "title": "Result",
-                    "type": "object"
-                  },
-                  "Request": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "run_code": {
-                        "description": "One-time code from the local Raman station",
-                        "pattern": "^R-[0-9A-F]{10}$",
-                        "title": "Run Code",
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "run_code"
-                    ],
-                    "title": "Request",
+                    "title": "TransferResult",
                     "type": "object"
                   }
                 },
@@ -401,7 +316,7 @@
                 }
               }
             },
-            "id": 36000,
+            "id": 36001,
             "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
           },
           "endpoint_channel": {
@@ -413,10 +328,10 @@
                   "$ref": "#/components/messageTraits/commonHeaders"
                 },
                 "payload": {
-                  "$ref": "#/components/schemas/Result"
+                  "$ref": "#/components/schemas/TransferResult"
                 }
               },
-              "description": "Read the last station update, point count and Globus receipt."
+              "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
             },
             "subscribe": {
               "message": {
@@ -424,19 +339,25 @@
                 "contentType": "application/json",
                 "traits": {
                   "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/TransferRequest"
                 }
               },
-              "description": "Read the last station update, point count and Globus receipt."
+              "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
             }
+          },
+          "manual_input_values": {
+            "session_id": ""
           }
         },
         {
-          "id": "9043d8e8-4899-4872-b03b-68360b322f17",
+          "id": "0df3b01b-1bbe-46b5-b543-23396bf5f795",
           "hierarchy": "renderer",
           "capability": "Renderer",
           "operation_id": "text-renderer",
           "task_dependencies": [
-            "4010c373-1bdc-4138-b852-b5abfe6320d1"
+            "45569dce-81f6-499f-a42c-ab19f1773fb5"
           ],
           "event_name": null,
           "input": null,
@@ -451,7 +372,7 @@
             "__visualization_config": {
               "input_mappings": {
                 "text": {
-                  "sourceNodeId": "4010c373-1bdc-4138-b852-b5abfe6320d1",
+                  "sourceNodeId": "45569dce-81f6-499f-a42c-ab19f1773fb5",
                   "sourcePath": "message"
                 }
               }
@@ -463,9 +384,9 @@
       "objectives": [],
       "ui_edges": [
         {
-          "id": "082d5a26-7c79-4ea8-ac19-50f6722208d7",
-          "source": "4010c373-1bdc-4138-b852-b5abfe6320d1",
-          "target": "9043d8e8-4899-4872-b03b-68360b322f17",
+          "id": "7136fe8a-8809-4d93-8e6e-ebade2ff7012",
+          "source": "45569dce-81f6-499f-a42c-ab19f1773fb5",
+          "target": "0df3b01b-1bbe-46b5-b543-23396bf5f795",
           "sourceHandle": "output-right",
           "targetHandle": "input-left",
           "data": {

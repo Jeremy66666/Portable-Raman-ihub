@@ -255,15 +255,16 @@ def software_limits(rows):
 
 
 def _valid_home_start_z(count):
-    """Absolute cap on a pre-Home reading, independent of the later Z search."""
-    return type(count) is int and 0 <= count <= LEGACY_MAX_MM["Z"] * COUNTS_PER_MM
+    """Encoder range for review only. home_snapshot also checks the reference."""
+    return (type(count) is int
+            and -POSITION_TOLERANCE <= count <= LEGACY_MAX_MM["Z"] * COUNTS_PER_MM)
 
 
 def _inside_host_limits(axis, count, limits, *, reviewed_z=None):
     lo, hi = limits
     if lo <= count / COUNTS_PER_MM <= hi:
         return True
-    # Only the initial stationary snapshot can match a reviewed Z above the scan stop.
+    # Only the laser-off, pre-Home read can match a reviewed Z outside the scan.
     return axis == "Z" and count == reviewed_z and _valid_home_start_z(count)
 
 
@@ -275,8 +276,15 @@ def home_snapshot(rows, *, from_zero):
         row = rows[axis]
         allowed = {READ_ONLY}
         if axis == "Z" and from_zero:
-            allowed.add(UNREFERENCED)
-            if at_z_home(row):
+            # A small negative positioning residual needs an existing reference.
+            # Keep the signed count for the exact recheck before CC_Home.
+            count = row["counts"]
+            if (not _valid_home_start_z(count)
+                    or not math.isclose(row["mm"] * COUNTS_PER_MM, count, abs_tol=1e-6)):
+                raise MotionError(f"Invalid Z Home start ({count} counts). Check the stage and reference.")
+            if count >= 0:
+                allowed.add(UNREFERENCED)
+            elif at_z_home(row):
                 allowed.add(Z_REVIEW_ONLY)
         issues = [s for s in row["issues"] if s not in allowed]
         if (row["serial"] != serial or row["model"] != "KDC101" or row["travel_mode"] != 1
@@ -290,8 +298,6 @@ def home_snapshot(rows, *, from_zero):
     if ("error" in cfg or any(cfg.get(k) != v for k, v in Z_HOME_PROFILE.items())
             or not z["stage_min_counts"] <= 0 <= z["stage_max_counts"]):
         raise MotionError("The Z home profile or controller limits differ from the station setup.")
-    if from_zero and not (_valid_home_start_z(z["counts"]) or at_z_home(z)):
-        raise MotionError("Z is outside the allowed starting range for Home. Check the stage and reference.")
     if from_zero and z["backlash_counts"]:
         raise MotionError("Z backlash compensation could cross zero. Search blocked.")
     return dict(counts={a: rows[a]["counts"] for a in SERIALS}, z_homed=z["homed"],
@@ -557,7 +563,7 @@ class Kinesis:
         residual = (axis == "Z" and -Z_HOME_TOLERANCE <= count < 0
                     and homed and enabled and not moving and not bits & 3
                     and age.value < 2 * POLL_MS)
-        at_reference = residual and bool(self._locked) and self._z_home_window
+        at_reference = residual and bool(self._locked) and (self._z_home_window or count == reviewed_z)
         check_count = 0 if at_reference else count
         issues = []
         warnings = []
@@ -983,12 +989,9 @@ class Kinesis:
         verify_off()
         if not self._dll.CC_CanHome(self._opened["Z"]):
             raise MotionError("The Z controller cannot home.")
-        self._z_home_window = bool(self._locked)
-        try:
-            # No scan motion here. Re-read the exact approved start with the laser off.
-            initial = self._status(reviewed_z=reviewed["counts"]["Z"]) if self._locked else self.status()
-        finally:
-            self._z_home_window = False
+        # This is the starting position. Only a completed Home opens the zero window.
+        self._z_home_window = False
+        initial = self._status(reviewed_z=reviewed["counts"]["Z"]) if self._locked else self.status()
         if home_snapshot(initial, from_zero=bool(self._locked)) != reviewed:
             raise MotionError("Position or settings changed since review. Z Home cancelled.")
         trace = _HomeFeedback()

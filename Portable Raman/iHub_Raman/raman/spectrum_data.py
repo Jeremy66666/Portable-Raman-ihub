@@ -39,6 +39,8 @@ def load_frame(path):
                 or (frame.get("session_id") and frame["session_id"] != run.get("session_id"))):
             raise ValueError("The dark record does not match this session.")
         if not frame.get("dark_subtracted"):
+            if "integration_ms" in run and frame.get("integration_ms") != run["integration_ms"]:
+                raise ValueError("The dark and measurement integration times differ.")
             frame["dark_counts"] = _validate(run.get("counts"))
         frame.setdefault("calibration", run.get("calibration"))
     if "dark_counts" in frame:

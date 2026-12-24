@@ -69,14 +69,9 @@ class AppearanceTests(unittest.TestCase):
                 for opt in ("foreground", "background"):
                     self.gray(log.box.tag_cget(tag, opt))
 
-    def test_axis_dropdown_and_widest_approval_code(self):
+    def test_axis_dropdown(self):
         menu = self.root.tk.call("ttk::combobox::PopdownWindow", str(self.ui.axis))
         self.regular(self.root.tk.call(f"{menu}.f.l", "cget", "-font"))
-        entry = next(w for w in self.ui.approval_row.winfo_children() if isinstance(w, ttk.Entry))
-        self.regular(entry["font"])
-        width = max(self.root.tk.call("font", "measure", entry["font"], "R-" + c * 10)
-                    for c in "0123456789ABCDEF")
-        self.assertGreaterEqual(entry.winfo_reqwidth(), width + 12)
 
     def test_toolbar_rows(self):
         for bar in (self.ui.bar, self.ui.tools):

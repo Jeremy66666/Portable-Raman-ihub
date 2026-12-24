@@ -12,6 +12,7 @@ from raman.start_services import DEDICATED, DOCKER, FORMAT, OWNERS, ROOT, _run, 
 
 PENDING = ROOT / "sessions" / "laser_checks" / "manual_pending.json"
 FIELDS = FORMAT + '|{{.Label "com.docker.compose.service"}}|{{.ID}}'
+ORCHESTRATOR_GRACE_SECONDS = 15
 
 
 def report(message):
@@ -100,11 +101,18 @@ def stop():
             require_sdk_idle()
             if running() or inventory(env).get(name) != row:
                 raise RuntimeError("Station or Docker state changed during shutdown. Check again.")
-            report(f"Stopping {name}...")
-            # No forced termination. A CLI timeout leaves the other services alone.
-            _run([DOCKER, "stop", "--time", "-1", row[1]], env, timeout=60)
+            # Docker owns the grace period. Timing out the CLI alone leaves the
+            # server waiting on background tasks and never reaches the broker.
+            grace = -1
+            if name == "portable-raman-orchestrator":
+                grace = ORCHESTRATOR_GRACE_SECONDS
+                report(f"Stopping {name}... Docker will end this service if it takes over {grace} s.")
+            else:
+                report(f"Stopping {name}...")
+            _run([DOCKER, "stop", "--timeout", str(grace), row[1]], env, timeout=60)
             if inventory(env).get(name) != ("exited", row[1]):
                 raise RuntimeError(f"Could not verify shutdown of {name}.")
+            report(f"Stopped {name}.")
         require_sdk_idle()
         if running() or any(row[0] not in ("exited", "created") for row in inventory(env).values()):
             raise RuntimeError("Some Portable Raman components are still running.")

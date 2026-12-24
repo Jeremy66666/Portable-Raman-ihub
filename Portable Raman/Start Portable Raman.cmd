@@ -1,7 +1,7 @@
 @echo off
 setlocal DisableDelayedExpansion
 title Portable Raman - iHub
-if "%~1"=="" echo Checking Portable Raman in iHub. See the controller for USB status.
+if "%~1"=="" echo Starting iHub. Run 00 Open Raman Controller in Project Files when needed.
 if /i "%~1"=="test" echo Checking Portable Raman iHub and USB. Leave this window open until the checks finish.
 set "APP=%~dp0iHub_Raman"
 set "PY=%~dp0Portable_Raman_Environment\Scripts\python.exe"

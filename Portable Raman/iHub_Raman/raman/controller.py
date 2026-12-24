@@ -16,7 +16,8 @@ from .motion import Kinesis, MotionError, active_limits, software_limits, home_s
 from .spectrometer import Power, Spectrometer, validate_integration
 from .spectrum_data import current_reference, reference_proposal
 from .zero_focus import ZeroPlan
-from .focus_light import FocusLight, FocusOffReview, OFF_REVIEW, off_summary, retry_readback_only
+from .focus_light import (FocusLight, FocusOffReview, OFF_REVIEW, export_recovered_focus, off_summary,
+                          retry_readback_only, saved_repeat_notice)
 
 MANUAL_LASER = ("LASER_STARTING", "LASER_ENABLED", "LASER_STOPPING")
 
@@ -126,7 +127,7 @@ class Controller:
                 raise RuntimeError("The station has not released the current operation.")
             if not locked_exit and (self.manual_marker.exists() or state not in (
                     "IDLE", "LASER_DISABLED", "DARK_SAVED", "REFERENCE_SAVED",
-                    "SUCCEEDED", "UPLOAD_PENDING", "FAILED", "FOCUS_UNCONFIRMED")):
+                    "SAVED_LOCAL", "SUCCEEDED", "UPLOAD_PENDING", "ACTIVE", "FAILED", "FOCUS_UNCONFIRMED")):
                 raise RuntimeError("Check the station state and physical shutdown locally.")
             if self.usb and (not self.usb.get("usb_ok") or
                              self.usb.get("sensor", {}).get("laser_enabled") is not False or
@@ -134,7 +135,7 @@ class Controller:
                 raise RuntimeError("Check the last laser and motion readings locally.")
             self.closing = True
 
-    def _queue(self, state, message, job, **fields):
+    def _queue(self, state, message, job, *, completion=None, **fields):
         self._idle(checking=state=="CHECKING")
         self.cancel.clear()
         self.hold.clear()
@@ -156,6 +157,9 @@ class Controller:
             finally:
                 with self.lock:
                     self.active = False
+                    # Capture this job's result before the next operation can replace it.
+                    if completion is not None and not completion.done():
+                        completion.set_result(self.state.copy())
         self.thread = threading.Thread(target=worker, name="raman-station")
         self.thread.start()
         return self.snapshot()
@@ -174,17 +178,15 @@ class Controller:
                         old = json.loads((self.data / sid / "incomplete.json").read_bytes())
                         record = old.get("illumination", {})
                         steps = old.get("laser_steps") or []
-                        stream = record.get("stream_error")
-                        # Older releases stored the flat-curve decision as a scan error.
-                        legacy = (old.get("scan_error") == "Focus unconfirmed. Fine focus at edge or curve too flat. Range unchanged."
-                                  and old.get("shutdown_error") == f"Auto Focus shutdown needs verification. Auto Focus stream stopped. {stream}")
-                        if (record.get("session_id") == sid
-                                and (legacy or (old.get("shutdown_error") == OFF_REVIEW and not old.get("scan_error")))
-                                and retry_readback_only(steps, record)):
-                            return OFF_REVIEW
+                        if record.get("session_id") != sid:
+                            return notice
                         summary = off_summary(steps)
-                        if summary:
-                            return f"{notice} Last run: {summary}"
+                        # The measurement and the laser are independent outcomes.
+                        # A previous dialog's wording is never a recovery condition.
+                        if (old.get("shutdown_error") and not old.get("scan_error")
+                                and retry_readback_only(steps, record)):
+                            notice = OFF_REVIEW
+                        return " ".join(filter(None, (notice, summary, saved_repeat_notice(old))))
                     except (OSError, TypeError, ValueError, AttributeError):
                         pass
                 return notice
@@ -245,6 +247,13 @@ class Controller:
                     raise
                 self.report(state="LASER_FAULT", message=f"Recovery blocked. Verify physical shutdown. {exc}")
                 return
+            review = ""
+            if recovery and original:
+                # Recovery has already succeeded. Local CSV export cannot change it.
+                try:
+                    review = export_recovered_focus(self.data, original)
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    review = f"Review CSVs unavailable. Original data retained. {exc}"
             with self.lock:
                 self.usb = info
                 self.last_probe = time.monotonic()
@@ -255,6 +264,8 @@ class Controller:
                     msg = "USB 4/4 connected. SDK readback OFF." + (" Not homed: " + " ".join(issues) if issues else "")
                     if recovery:
                         msg = "USB 4/4 connected. Two fresh SDK OFF checks passed. Manual controls restored."
+                        if review:
+                            msg += " " + review
                     limits = active_limits(info["axes"])
                     if limits:
                         msg = "Hardware limit active: " + " ".join(limits) + ". Motion and light capture blocked. Laser OFF at USB check."
@@ -385,7 +396,7 @@ class Controller:
         def run():
             self.report(state="IDLE", message=transfer.login()["message"])
         with self.lock:
-            return self._queue("LOGIN","Complete Globus sign-in in your browser.",run)
+            return self._queue("LOGIN","Checking PCL Globus login and both collection paths...",run)
 
     def dark(self, integration_ms=100):
         """Standalone dark reference. No laser-enable request and no motor access."""
@@ -630,20 +641,20 @@ class Controller:
                     raise RuntimeError("Start position differs from the last USB check.")
             return reviewed
 
-    def approve(self, plan, reviewed, *, continuous_low=False):
+    def approve(self, plan, reviewed, *, focus_settings=None):
         with self.lock:
-            if isinstance(plan, ZeroPlan) and continuous_low is not True:
-                raise RuntimeError("Review continuous Low during Z motion at the station.")
+            if isinstance(plan, ZeroPlan) and focus_settings != (plan.preset, plan.integration_ms):
+                raise RuntimeError("Review the continuous preset and integration for Auto Focus at the station.")
             if self.review_home(plan) != reviewed:
                 raise RuntimeError("Home settings or position changed. Review the plan again.")
             code = "R-" + secrets.token_hex(5).upper()
             self.approval = (code,time.monotonic()+300,copy.deepcopy(plan),copy.deepcopy(reviewed))
-            self.report(state="ARMED",message="Plan approved locally. Waiting for a one-time code valid for five minutes.",
+            self.report(state="ARMED",message="Plan approved locally. Preparing acquisition.",
                         point=0,total=plan.nx*plan.ny,session_id="",task_id="",simulated=False,
-                        destination=transfer.DESTINATION)
+                        destination="")
             return code
 
-    def start(self, code):
+    def start(self, code, *, completion=None):
         with self.lock:
             self._expire()
             if not self.approval or not secrets.compare_digest(self.approval[0], code.strip()):
@@ -651,9 +662,9 @@ class Controller:
             plan, reviewed = self.approval[2:]
             self.approval = None
             self.last_probe = 0
-            return self._scan(plan,reviewed)
+            return self._scan(plan,reviewed,completion=completion)
 
-    def _scan(self, plan, reviewed):
+    def _scan(self, plan, reviewed, *, completion=None):
         self._idle()
         sid = session_id()
         folder = self.data/sid
@@ -667,11 +678,11 @@ class Controller:
             if self.manual_marker.exists() or not ui_alive():
                 raise RuntimeError("Check shutdown and keep the Auto Focus window visible.")
             light = FocusLight(folder, plan, self.cancel, ui_alive, self.report)
-            self.display_kind = "Auto Focus · Low"
+            self.display_kind = "Auto Focus · " + plan.settings_label
         self.focus_light = light
         def run():
             try:
-                acquire(folder, plan, False, self.cancel, self.report,
+                result = acquire(folder, plan, False, self.cancel, self.report,
                         checkpoint=self._checkpoint if light is None else None,
                         reviewed_home=reviewed, profile=profile, on_return=self._publish_positions,
                         light=light)
@@ -688,8 +699,9 @@ class Controller:
                     raise
                 with self.lock:
                     self.laser_fault = True
-                    message = (OFF_REVIEW if isinstance(exc, FocusOffReview)
-                               else f"{self.recovery_notice()} {exc}")
+                    message = self.recovery_notice()
+                    if not isinstance(exc, FocusOffReview):
+                        message += f" {exc}"
                     self.report(state="LASER_FAULT", message=message)
                 return
             finally:
@@ -699,22 +711,30 @@ class Controller:
                 if self.cancel.is_set():
                     self.report(state="STOPPED",message="Data saved. No upload submitted.")
                     return
-                self.report(state="UPLOADING",message="Acquisition complete. Preparing upload.")
-            self._upload(folder)
-        return self._queue("SCANNING", "Checking laser OFF and stage feedback before Z Home.",
+                self.report(state="SAVED_LOCAL",destination="",message=f"Saved locally · {folder}",
+                            confirmed_z_mm=(result or {}).get("confirmed_z_mm"))
+        prefix = f"Auto Focus · {plan.settings_label} · " if light is not None else ""
+        return self._queue("SCANNING", prefix + "Checking laser OFF and stage feedback before Z Home.",
             run, session_id=sid, point=0,total=plan.nx*plan.ny,simulated=False,
-            task_id="",destination=transfer.DESTINATION)
+            task_id="",destination="",completion=completion,confirmed_z_mm=None)
 
-    def _upload(self, folder):
-        result = transfer.upload(folder,progress=lambda text:self.report(message=text))
+    def _upload(self, folder, *, campaign=False):
+        result = transfer.upload(folder,progress=lambda text:self.report(message=text),
+                                 **({"timeout":1200} if campaign else {}))
         self.report(state=result["status"], task_id=result["task_id"], destination=result["destination"],
             message=f"Globus {result['status']} · {result['destination']} · {result['task_id']}")
 
-    def retry(self, folder):
+    def retry(self, folder, *, completion=None):
         with self.lock:
-            if folder.parent.resolve() != self.data.resolve():
+            self._idle()
+            if (self.manual_marker.exists() or self.live is not None or self.motion_axis is not None
+                    or self.focus_light is not None):
+                raise RuntimeError("Finish the current operation before uploading.")
+            if (folder.parent not in (self.data, self.data / "laser_checks")
+                    or not transfer.SESSION_ID.fullmatch(folder.name)):
                 raise RuntimeError("Select a real session in the local data directory.")
-            return self._queue("UPLOADING","Checking the previous Globus task.",lambda:self._upload(folder),
+            return self._queue("UPLOADING",f"Checking {folder.name} for transfer to VT ARC.",
+                     lambda:self._upload(folder,campaign=completion is not None),completion=completion,
                      session_id=folder.name,simulated=False,task_id="",destination=transfer.DESTINATION,
                      point=0,total=0)
 

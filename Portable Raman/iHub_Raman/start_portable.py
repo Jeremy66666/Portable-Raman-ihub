@@ -35,7 +35,7 @@ def globus_running():
 
 
 def ensure_globus():
-    # Optional for a local session. Leave interactive authorization in the controller.
+    # Optional for a local session. Transfers use the existing PCL CLI login.
     if globus_running():
         return True
     if not GLOBUS.is_file():
@@ -75,13 +75,14 @@ def start_controller(*, usb_mode):
             ok.set(False)
         if running():
             report("Using the existing Raman controller.")
-            with Signal(RESTORE) as restore:
-                restore.set()
+            if usb_mode != "background":
+                with Signal(RESTORE) as restore:
+                    restore.set()
         else:
-            # With no flag the desktop runs its own background check, subject to its fault lock.
-            flags = {"auto": [], "skip": ["--wait-for-usb"], "verify": ["--launcher-check"]}[usb_mode]
-            report("Opening the controller without USB access..." if usb_mode == "skip" else
-                   "Opening the Raman controller...")
+            flags = {"background": ["--background"], "skip": ["--wait-for-usb"],
+                     "verify": ["--launcher-check"]}[usb_mode]
+            report("Starting the Raman station in the background..." if usb_mode == "background"
+                   else "Opening the Raman controller...")
             started = time.time()
             online.set(False)
             with LOG.open("ab") as log:
@@ -125,10 +126,8 @@ def launch(browser=True, *, maintenance=False):
             usb_mode = "skip"
         elif not browser:
             usb_mode = "verify"
-        elif running() or viewer_running():
-            usb_mode = "skip"
         else:
-            usb_mode = "auto"
+            usb_mode = "background"
         ensure_services(report)
         if usb_mode == "verify":
             wait_for_viewer()
@@ -147,7 +146,7 @@ def launch(browser=True, *, maintenance=False):
             if not running() or not online.wait():
                 raise RuntimeError("The controller disconnected during startup. Check the station.")
         if browser and not maintenance:
-            report("Opening Portable Raman in iHub. Check device readiness separately in the controller.")
+            report("Opening iHub. In Project Files, run 00 Open Raman Controller to show the window.")
             os.startfile(PROJECT)
 
 

@@ -38,6 +38,14 @@ services:
     container_name: portable-raman-orchestrator
     image: ghcr.io/intersect-sdk/campaign-orchestrator:v0.1.4@sha256:c1d47262bfa3d69f81f3491739504ead2cb8772c731956e4e60e8e094f4d1852
     pull_policy: never
+    command: ["python", "-B", "-m", "raman_campaign"]
+    volumes:
+      - type: bind
+        source: ./raman_campaign.py
+        target: /app/raman_campaign.py
+        read_only: true
+        bind:
+          create_host_path: false
     restart: unless-stopped
     environment:
       PRODUCTION: "true"

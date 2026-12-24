@@ -1,4 +1,4 @@
-"""Fixed-XY continuous LOW focus and independent point-by-point grid scans."""
+"""Fixed-XY continuous focus and independent point-by-point Low grid scans."""
 from contextlib import ExitStack
 import csv
 import json
@@ -116,11 +116,31 @@ def focus_trace_row(name, data):
     metrics = data["focus_metrics"]
     repeat = data.get("confirmation", {})
     return dict(source=name, phase=data["phase"], z_mm=data["position_mm"]["Z"],
+                power=data.get("power"), integration_ms=data.get("integration_ms"),
                 focus_mode=data["focus_mode"], algorithm=focus.VERSION, **metrics,
                 repeat_similarity=repeat.get("similarity"),
                 repeat_amplitude_ratio=repeat.get("amplitude_ratio"),
                 repeatability=repeat.get("repeatability"),
                 confirmed_score=repeat.get("confirmed_score"))
+
+
+def write_tables(folder, trace, axis, dark, points):
+    """Export measured rows only. Completion and motion are handled separately."""
+    if trace:
+        with (folder/"z_search.csv").open("x", newline="", encoding="utf-8") as fp:
+            out = csv.DictWriter(fp, fieldnames=list(trace[0]))
+            out.writeheader()
+            out.writerows(trace)
+            fp.flush()
+            os.fsync(fp.fileno())
+    with (folder/"spectra.csv").open("x", newline="", encoding="utf-8") as fp:
+        out = csv.writer(fp)
+        out.writerow(["point","x_mm","y_mm","z_mm","shift_cm-1","counts","dark_subtracted"])
+        for i, data in enumerate(points, 1):
+            pos = [data["position_mm"][a] for a in AXES]
+            out.writerows([i,*pos,w,v,v-d] for w,v,d in zip(axis,data["counts"],dark,strict=True))
+        fp.flush()
+        os.fsync(fp.fileno())
 
 
 class DemoStage:
@@ -174,7 +194,8 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                               or light.folder != folder or light.cancel is not cancel):
         raise RuntimeError("Invalid continuous Auto Focus session.")
     if zero and not simulated and hardware is None and light is None:
-        raise RuntimeError("Auto Focus requires a locally reviewed continuous Low session.")
+        raise RuntimeError("Auto Focus requires a locally reviewed continuous session.")
+    preset = plan.power if light is not None else "LOW"
     search_result = None
     trace = []
     home = {}
@@ -236,7 +257,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         position = read_position()
         if zero and position["Z"] < 0:
             raise RuntimeError("Negative Z readback before exposure. Scan stopped.")
-        operation = f"LOW {phase} at Z {position['Z']:.5f} mm"
+        operation = f"{preset} {phase} at Z {position['Z']:.5f} mm"
         if light is not None:
             def poll():
                 read_position(position)
@@ -266,7 +287,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                     shift_offset_cm_1=offset,
                     peaks=[dict(asdict(peak), shift=peak.shift+offset) for peak in measured.peaks])
         if light is not None:
-            data.update(illumination="continuous_low", power_code=1, integration_ms=100,
+            data.update(illumination=plan.illumination_mode, **plan.preset.metadata, integration_ms=plan.integration_ms,
                         stream_frame=light.count, sdk_enabled_during_capture=True,
                         optical_output_verified=False)
         elif not simulated:
@@ -314,6 +335,9 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             device.enter_context(sensor)
             if not simulated:
                 identity(sensor.info)
+                if light is not None and plan.integration_ms != 100:
+                    operation = "Verify Auto Focus integration with laser disabled"
+                    sensor.configure_integration(plan.integration_ms)
                 if not zero:
                     plan.validate(stage.check_ready())
                 operation = "Z Home preflight"
@@ -344,6 +368,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             if max(dark) >= sensor.info["saturation"]:
                 raise RuntimeError("Dark frame saturated. Acquisition stopped.")
             save(folder/"dark.json", dict(utc=timestamp(), session_id=folder.name, counts=dark, instrument=sensor.info,
+                                          **({"integration_ms": plan.integration_ms, "laser": "OFF"} if light is not None else {}),
                                           shift_cm_1=axis, calibration=profile, simulated=simulated))
             if not simulated:
                 report(message="Dark frame saved. Laser OFF readback confirmed before the first sample.")
@@ -378,12 +403,13 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                                 raise
                     if light is not None:
                         search_result["illumination"] = light.record
-                    move("Z", 0.)
-                    returned = read_position()["Z"]
-                    search_result["returned_z_mm"] = returned
                     report(message=f"Focus confirmed at Z {confirmed:.5f} mm "
                                    f"(score {search_result['confirmed_score']:.1f}/100). "
-                                   f"Returned to Z {returned:.5f} mm. X and Y fixed.")
+                                   f"Parking Z at {plan.clearance:.6f} mm with laser OFF.")
+                    move("Z", plan.clearance)
+                    returned = read_position()["Z"]
+                    search_result["returned_z_mm"] = returned
+                    report(message=f"Z parked at {returned:.6f} mm. X and Y fixed.")
                     continue
                 if (x,y) != (wanted["X"],wanted["Y"]):
                     move("Z",plan.clearance)
@@ -417,23 +443,11 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             on_return(*last_feedback)
         operation = "Export"
         report(message="Devices released. Writing spectra.csv.")
-        if zero:
-            with (folder/"z_search.csv").open("x", newline="", encoding="utf-8") as fp:
-                out = csv.DictWriter(fp, fieldnames=list(trace[0]))
-                out.writeheader()
-                out.writerows(trace)
-                fp.flush()
-                os.fsync(fp.fileno())
-        with (folder/"spectra.csv").open("x",newline="",encoding="utf-8") as fp:
-            out = csv.writer(fp)
-            out.writerow(["point","x_mm","y_mm","z_mm","shift_cm-1","counts","dark_subtracted"])
+        def saved_points():
             for i in range(1,point_count+1):
                 wait()
-                data = json.loads((folder/f"point_{i:04d}.json").read_text(encoding="utf-8"))
-                pos = [data["position_mm"][a] for a in AXES]
-                out.writerows([i,*pos,w,v,v-d] for w,v,d in zip(axis,data["counts"],dark))
-            fp.flush()
-            os.fsync(fp.fileno())
+                yield json.loads((folder/f"point_{i:04d}.json").read_text(encoding="utf-8"))
+        write_tables(folder, trace, axis, dark, saved_points())
         wait()
         save(folder/"completion.json", dict(status="COMPLETED", session_id=folder.name,
              started_utc=started, finished_utc=timestamp(), simulated=simulated,
@@ -442,7 +456,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
              actuator_profile={} if simulated else dict(model=ACTUATOR_MODEL,expected_serials=ACTUATOR_SERIALS,
                  scale_source="Thorlabs APT issue 44.1 p. 36 (Z8xx nominal actuator travel)"),
              counts_per_mm=COUNTS_PER_MM, axis_source="C15471 785 nm table" + (" + silicon correction" if profile else ""),
-             calibration=profile, laser="SIM" if simulated else "LOW",
+             calibration=profile, laser="SIM" if simulated else preset,
              **({"home_z": home} if home else {}),
              **({"zero_search":search_result} if zero else {})))
         return search_result
@@ -459,8 +473,9 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                     report(message=focus_note)
                 if not focus_note or scan_error or shutdown_error:
                     report(message=f"Saved {coarse_saved}/{plan.intervals+1} coarse, "
-                                   f"{fine_saved}/11 fine and {repeat_saved}/1 repeat. No return or upload scheduled."
-                                   + (f" Scan error during {operation}: {scan_error}" if scan_error else ""))
+                                   f"{fine_saved}/11 fine and {repeat_saved}/1 repeat. "
+                                   f"Stopped during {operation}. No further motion or upload."
+                                   + (f" Scan error: {scan_error}" if scan_error else ""))
             else:
                 report(message=f"Stopped during {operation}. No further motion or acquisition.")
         cancelled = cancel.is_set() and (isinstance(exc, InterruptedError) or

@@ -68,24 +68,24 @@ class LauncherTests(unittest.TestCase):
         self.services.assert_called_once()
         self.subscribe.assert_called_once_with(self.hub, self.report)
         self.wait_online.assert_called_once_with(self.hub, self.report, started=None)
-        self.restore.set.assert_called_once_with()
+        self.restore.set.assert_not_called()
         self.spawn.assert_not_called()
         for event in (self.request, self.ack, self.done, self.ok):
             self.assertEqual(event.mock_calls, [])
 
-    def test_new_window_owns_its_background_check(self):
-        self.active.side_effect = [False, False, True]
+    def test_new_station_stays_hidden_without_usb(self):
+        self.active.side_effect = [False, True]
         launcher.launch()
-        self.assertEqual(self.spawn.call_args.args[0][-1], launcher.ROOT / "station.py")
+        self.assertEqual(self.spawn.call_args.args[0][-2:], [launcher.ROOT / "station.py", "--background"])
         self.request.set.assert_not_called()
         self.wait_online.assert_called_once()
         self.browse.assert_called_once_with(desktop.PROJECT)
 
     def test_viewer_allows_web_access_without_usb(self):
         self.viewer.return_value = True
-        self.active.side_effect = [False, False, True]
+        self.active.side_effect = [False, True]
         launcher.launch()
-        self.assertEqual(self.spawn.call_args.args[0][-1], "--wait-for-usb")
+        self.assertEqual(self.spawn.call_args.args[0][-1], "--background")
         self.request.set.assert_not_called()
         self.browse.assert_called_once_with(desktop.PROJECT)
 

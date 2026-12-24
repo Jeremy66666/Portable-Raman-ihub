@@ -11,7 +11,9 @@ Use the installed folder `D:\Portable Raman\Portable_Raman_Docker`. Start Docker
 
 The Compose project is `portable-raman`. The containers join the existing external network `ihub_internal_network` for access from iHub. RabbitMQ publishes only the loopback AMQP port on Windows. Management listens on loopback inside the broker container. The orchestrator publishes no host ports. Both images are pinned to the locally available digests used by this installation.
 
-The Windows instrument controller owns the USB devices. **Start_Services.cmd** does not open a device or submit work. Confirm end-to-end communication in [portable_Raman](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001) using **01 Raman Status**. The controller must be running and connected to the dedicated broker.
+Keep [raman_campaign.py](raman_campaign.py) beside [docker-compose.yml](docker-compose.yml). Compose mounts it read-only in the dedicated orchestrator and starts it with one production worker. For a direct **Auto Focus → Globus Transfer** connection in one task group, it maps the completed search's `session_id` to the transfer input for that run. The saved campaign stays unchanged. The transfer waits for verification before returning its result to Text.
+
+The Windows instrument controller owns the USB devices. **Start_Services.cmd** does not open a device or submit work. Confirm end-to-end communication in [portable_Raman](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001) using **00 Open Raman Controller**. The controller must be running and connected to the dedicated broker.
 
 ## Prepare the local environment
 
