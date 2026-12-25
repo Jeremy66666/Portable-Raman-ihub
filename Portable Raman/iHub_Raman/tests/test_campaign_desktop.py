@@ -7,7 +7,7 @@ import tkinter as tk
 from unittest.mock import Mock, patch
 
 from raman import ihub, spectrum_ui, workflow
-from raman.linked_scan import FocusPlane
+from raman.linked_scan import FocusPlane, build_manual_scan, build_scan
 from raman.spectrometer import Power
 from raman.zero_focus import ZeroPlan
 from station import Station
@@ -279,27 +279,73 @@ class DesktopCampaignTests(WorkflowFixture):
         self.assertFalse(self.app.review_plan.call_args.kwargs["linked"])
         self.app.review_plan.call_args.kwargs["completion"].cancel()
 
-    def test_continuous_xy_requires_fresh_local_path_and_dose_approval(self):
+    def xy_review(self, axis, linked=False):
         app = self.app
         app.footer = tk.Frame(app.root)
         app.review_panel = app.laser_deadline = None
         app.ld_btn = Mock()
         self.ctl.thread = None
         self.ctl.report(state="IDLE")
-        start = Mock()
-        for _ in range(2):
-            app.footer_action("Start line", "XY", start, continuous_xy=True)
-            controls = list(self.widgets(app.review_panel))
-            button = next(w for w in controls if w["text"] == "Start line")
-            check = next(w for w in controls if w.winfo_class() == "TCheckbutton")
-            self.assertTrue(button.instate(["disabled"]))
-            button.invoke()
-            check.invoke()
-            self.assertTrue(button.instate(["!disabled"]))
-            check.invoke()
-            self.assertTrue(button.instate(["disabled"]))
-            app.clear_review()
-        start.assert_not_called()
+        self.prepare_scan()
+        op = "grid_scan" if axis == "XY" else "line_scan"
+        values = dict(axis=axis, dx=".05", dy=".05", power="MIDDLE", integration_ms="350")
+        rows = self.ctl.usb["axes"]
+        plan = (build_scan(op, self.ctl.focus_plane, rows, values) if linked
+                else build_manual_scan(op, rows, values))
+        reviewed = self.ctl.review_home(plan)
+        done = Future()
+        Station.review_plan(app, plan, reviewed, linked=linked, completion=done)
+        controls = list(self.widgets(app.review_panel))
+        self.assertFalse(any(w.winfo_class() == "TCheckbutton" for w in controls))
+        buttons = {w["text"]: w for w in controls if w.winfo_class() == "TButton"}
+        scan = "Grid Scan" if axis == "XY" else f"{axis} Scan"
+        caption = f"Confirm SOP, path & dose · Start {scan} · Medium · 350 ms"
+        self.assertEqual(set(buttons), {"Cancel", caption})
+        self.assertTrue(buttons[caption].instate(["!disabled"]))
+        self.assertFalse(done.done() or done.running())
+        return plan, reviewed, done, buttons[caption], buttons["Cancel"]
+
+    def test_continuous_xy_requires_fresh_local_path_and_dose_approval(self):
+        with patch.object(self.app.root, "state", return_value="normal"), \
+                patch.object(self.app.root, "focus_displayof", return_value=self.app.root), \
+                patch.object(self.ctl, "approve", return_value="local") as approve, \
+                patch.object(self.ctl, "start") as start:
+            for linked in (False, True):
+                for axis in ("X", "Y", "XY"):
+                    with self.subTest(axis=axis, linked=linked):
+                        plan, reviewed, done, button, _ = self.xy_review(axis, linked)
+                        approve.assert_not_called()
+                        start.assert_not_called()
+                        button.invoke()
+                        approve.assert_called_once_with(plan, reviewed, focus_settings=plan.continuous_settings)
+                        start.assert_called_once_with("local", completion=done)
+                        self.assertTrue(done.running())
+                        self.assertIsNone(self.app.review_panel)
+                        approve.reset_mock()
+                        start.reset_mock()
+
+    def test_xy_cancel_expiry_and_changed_usb_cannot_start(self):
+        with patch.object(self.app.root, "state", return_value="normal"), \
+                patch.object(self.app.root, "focus_displayof", return_value=self.app.root), \
+                patch.object(self.ctl, "approve") as approve, patch.object(self.ctl, "start") as start:
+            for reason in ("cancel", "expired", "usb_changed", "hidden"):
+                with self.subTest(reason=reason):
+                    _, _, done, button, cancel = self.xy_review("Y")
+                    if reason == "cancel":
+                        cancel.invoke()
+                    elif reason == "expired":
+                        with patch("station.time.monotonic", return_value=time.monotonic()+61):
+                            button.invoke()
+                    elif reason == "usb_changed":
+                        self.ctl.usb = self.ctl.usb.copy()
+                        button.invoke()
+                    else:
+                        with patch.object(self.app.root, "state", return_value="iconic"):
+                            button.invoke()
+                    self.assertTrue(done.cancelled())
+                    self.assertIsNone(self.app.review_panel)
+            approve.assert_not_called()
+            start.assert_not_called()
 
     def test_desktop_grid_defaults_and_fixed_current_z(self):
         self.app.before_operation = Mock(side_effect=lambda ready: ready())

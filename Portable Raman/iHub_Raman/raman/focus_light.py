@@ -13,6 +13,11 @@ from .spectrometer import (FIRST_OFF_QUERY_MS, Power, clean_manual_off, first_qu
 from .workflow import focus_trace_row, save, timestamp, write_tables
 
 
+# Minimum from SDK ON acknowledgement to the first FRAME request. This is
+# part of the existing illumination budget, not a measurement of optical power.
+FIRST_FRAME_WAIT_MS = 500
+
+
 def _enable_events(power):
     code = Power.require(power).value[0]
     return [f"Manual laser {code}", "getLDPowerEnable=0", f"Preset accepted {code}",
@@ -226,6 +231,7 @@ class FocusLight:
         self.received = threading.Event()
         self.worker = self.failure = self.pixels = None
         self.last_position = self.last_reply = 0.
+        self._on_at = None
         self.deadline = None
         self.acquiring = False
         self.count = 0
@@ -234,7 +240,7 @@ class FocusLight:
                            session_id=folder.name, **plan.preset.metadata,
                            mode=plan.illumination_mode, integration_ms=plan.integration_ms, optical_output_verified=False,
                            frame_limit=plan.exposure_count, off_verified=False,
-                           watchdog_s=plan.light_timeout_s)
+                           watchdog_s=plan.light_timeout_s, first_frame_wait_ms=FIRST_FRAME_WAIT_MS)
 
     def stopping(self):
         return self.cancel.is_set() or self.end.is_set()
@@ -290,14 +296,16 @@ class FocusLight:
 
     # These callbacks run on the stream worker. No motor, UI or disk access here.
     def _enabled(self):
-        self.last_reply = time.monotonic()
+        self._on_at = self.last_reply = time.monotonic()
         self.record["sdk_on_utc"] = timestamp()
         self.enabled.set()
 
     def request(self):
         self.last_reply = time.monotonic()
-        if self.wanted.is_set():
+        if self.wanted.is_set() and not self.stopping():
             self.wanted.clear()
+            if self.count == 0:
+                self.record["first_frame_request_after_on_ms"] = int((self.last_reply - self._on_at) * 1000)
             return self.count + 1
         return None
 
@@ -346,6 +354,20 @@ class FocusLight:
             raise InterruptedError(f"{self.label} stopped.")
         poll()
 
+    def _wait_before_first_frame(self, poll):
+        # Keep the stage stationary and the SDK exchanging KEEP messages.
+        # Leave acquiring false so the heartbeat check also covers this wait.
+        ready_at = self._on_at + FIRST_FRAME_WAIT_MS / 1000
+        while True:
+            if self.stopping():
+                raise InterruptedError(f"{self.label} stopped before first frame.")
+            self.guard()
+            remaining = ready_at - time.monotonic()
+            if remaining <= 0:
+                return
+            if not self.end.wait(min(.06, remaining)):
+                poll()
+
     def capture(self, sensor, device, poll):
         """Request a fresh frame only after the motion worker has confirmed arrival."""
         if self.stopping() or self.count >= self.plan.exposure_count:
@@ -379,7 +401,9 @@ class FocusLight:
                 owner.close()
                 raise
             self._await(self.enabled, poll, 2.5)
-            self.report(message=f"{self.label} · SDK ON · Continuous {self.plan.settings_label} · Optical output unverified.")
+            self.report(message=f"{self.label} · SDK ON · Continuous {self.plan.settings_label} · "
+                                f"First frame in ≥{FIRST_FRAME_WAIT_MS} ms · Optical output unverified.")
+            self._wait_before_first_frame(poll)
         self.guard()
         self.pixels = None
         self.received.clear()
@@ -387,6 +411,9 @@ class FocusLight:
         self.wanted.set()
         self._await(self.received, poll, 8. + (self.plan.integration_ms - 100) / 1000)
         self.acquiring = False
+        if self.count == 1:
+            elapsed = self.record["first_frame_request_after_on_ms"]
+            self.report(message=f"{self.label} · First frame requested +{elapsed} ms after SDK ON.")
         return self.pixels
 
     def shutdown(self, sensor):

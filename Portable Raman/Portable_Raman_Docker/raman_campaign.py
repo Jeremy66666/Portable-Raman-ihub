@@ -15,7 +15,8 @@ SCANS = {(*RAMAN, method) for method in ("grid_scan", "line_scan")}
 MEASUREMENTS = SCANS | {FOCUS}
 TRANSFER = ("vtech.pcl.raman.station.raman-globus-transfer", "Globus_Transfer", "globus_transfer")
 MODELS = {("vtech.pcl.raman.station.raman-machine-learning", "Machine_Learning", method)
-          for method in ("pca_svm", "cnn", "transformer")}
+          for method in ("pca_svm", "pca_svm_v2", "cnn", "transformer", "baseline_pca_svm",
+                         "baseline_cnn", "baseline_ramanformer", "baseline_compare")}
 
 
 def _endpoint(task):

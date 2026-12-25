@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .appearance import BASE, LARGE
+from .focus_light import FIRST_FRAME_WAIT_MS
 from .linked_scan import build_manual_scan, build_scan
 from .spectrometer import Power, validate_integration
 from .spectrum_ui import profile_text
@@ -103,7 +104,8 @@ def linked_dialog(app, operation, plane, transfer, completion, *, manual_axis=No
             dark = "Reuse Auto Focus dark" if reuse else "Capture one new dark"
             output = "Local + VT ARC" if transfer else "Local only"
             exposure.config(text=f"Continuous during XY moves   ·   {preset.value[1]} mW nominal   ·   "
-                                 f"{100 if grid else 10} points × 1 frame\n{dark}   ·   {output}")
+                                 f"{100 if grid else 10} points × 1 frame\n"
+                                 f"SDK ON → first frame ≥{FIRST_FRAME_WAIT_MS} ms   ·   {dark}   ·   {output}")
         except ValueError as exc:
             exposure.config(text=str(exc))
         if not grid:

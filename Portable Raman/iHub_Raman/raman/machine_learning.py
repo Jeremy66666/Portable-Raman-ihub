@@ -1,19 +1,22 @@
 """Read completed measurement points and run a local, isolated model worker."""
+import csv
 import json
+from uuid import uuid4
 import math
 from pathlib import Path
 import subprocess
 
-from .capabilities import CAPABILITIES
+from .capabilities import BASELINES, CAPABILITIES, COMPARE
 from .transfer import SESSION_ID, _measurement, _regular, TransferError
 
 PYTHON = Path(__file__).resolve().parents[2] / "Machine_Learning/.venv/Scripts/python.exe"
 WORKER = Path(__file__).with_name("ml_infer.py")
 TARGETS = ("R6G", "Methylene Blue", "Adenine")
 THRESHOLD = 0.40  # Pointwise reporting threshold in the 2026-09-21 mixture scripts.
+V2_THRESHOLD = 0.50
 
 
-def read_frames(root, session_id):
+def read_frames(root, session_id, *, v2=False):
     if not SESSION_ID.fullmatch(session_id):
         raise ValueError("Enter a completed session_id or connect Auto Focus or Globus Transfer.")
     folder = root / session_id
@@ -44,19 +47,48 @@ def read_frames(root, session_id):
             if (point["phase"] != "point" or point["xy_index"] != i
                     or point.get("integration_ms") != dark.get("integration_ms")):
                 raise ValueError("Inconsistent measurement point")
-            frames.append([v - d for v, d in zip(point["counts"], dark["counts"], strict=True)])
-        return frames
+            if v2:
+                frames.append(point)
+            else:
+                frames.append([v - d for v, d in zip(point["counts"], dark["counts"], strict=True)])
     except (OSError, KeyError, TypeError, ValueError, TransferError) as exc:
         raise ValueError("Use a completed local Auto Focus, Grid or 1D session with matching dark and point files.") from exc
+    if not v2:
+        return frames
+    return _v2_session(record, dark, frames)
 
 
-def predict(model, root, session_id):
-    if model not in CAPABILITIES["Machine_Learning"]:
-        raise ValueError("Unknown Raman model.")
-    frames = read_frames(root, session_id)
+def _v2_session(record, dark, frames):
+    from . import calibration
+
+    # The saved axis already includes the session's correction. Never load today's profile.
+    axis = dark.get("shift_cm_1")
+    profile = dark.get("calibration")
+    if not isinstance(axis, list) or record.get("calibration") != profile:
+        raise ValueError("V2 needs a saved shift_cm_1 axis with the session's calibration.")
+    expected = calibration.apply_axis(calibration._BASE, profile)
+    offset = calibration._axis_offset(axis)
+    if abs(axis[0] - expected[0]) > 1e-5:
+        raise ValueError("V2 axis and saved calibration disagree.")
+    metadata = []
+    exposure = (dark.get("instrument") or {}).get("exposure_us")
+    exposure_ms = exposure / 1000 if calibration._number(exposure) else None
+    for point in frames:
+        shift = point.get("shift_offset_cm_1")
+        if not calibration._number(shift) or abs(shift - offset) > 1e-5:
+            raise ValueError("V2 point and dark reference have different Raman offsets.")
+        metadata.append(dict(xy_index=point["xy_index"], position_mm=point.get("position_mm"),
+                             power=point.get("power", record.get("laser")),
+                             integration_ms=point.get("integration_ms", exposure_ms)))
+    return dict(shift_cm_1=axis, calibration_offset=offset, calibrated=profile is not None,
+                points=[f["counts"] for f in frames], dark=dark["counts"], metadata=metadata,
+                started_utc=record.get("started_utc"), session_id=record["session_id"])
+
+
+def _run_worker(model, frames, worker):
     try:
         proc = subprocess.run(
-            [str(PYTHON), "-I", "-B", str(WORKER), model],
+            [str(PYTHON), "-I", "-B", str(worker), model],
             input=json.dumps(frames).encode("ascii"), capture_output=True, timeout=120,
             check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
@@ -64,10 +96,104 @@ def predict(model, root, session_id):
         raise ValueError(f"{model} exceeded the 120 s inference limit.") from exc
     except (OSError, subprocess.CalledProcessError) as exc:
         raise ValueError(f"Cannot run {model}. Check the Machine_Learning environment and model checksums.") from exc
-    rows = json.loads(proc.stdout)
-    if not isinstance(rows, list) or len(rows) != len(frames):
+    return json.loads(proc.stdout)
+
+
+def _valid(scores):
+    return (isinstance(scores, list) and len(scores) == len(TARGETS)
+            and all(type(s) in (int, float) and math.isfinite(s) and 0 <= s <= 1 for s in scores))
+
+
+def _literature(model, frames):
+    data = _run_worker(model, frames, WORKER.with_name("ml_baselines.py"))
+    if (not isinstance(data, dict) or data.get("version") != "literature_v1"
+            or data.get("threshold") != V2_THRESHOLD or not isinstance(data.get("rows"), list)
+            or len(data["rows"]) != len(frames["points"])):
+        raise ValueError("Inconsistent baseline results.")
+    return data["rows"]
+
+
+def compare(root, session_id):
+    """One read, ordered predictions and a new, local audit file outside the measurement."""
+    frames = read_frames(root, session_id, v2=True)
+    rows = _literature(COMPARE, frames)
+    names = ("pca_svm_v2", *BASELINES)
+    display = ("V2.1", "PCA-SVM", "DeepCNN", "RamanFormer")
+    totals = {name: [0, 0, 0] for name in names}
+    data, preview = [], []
+    rejected = 0
+    for i, (row, meta) in enumerate(zip(rows, frames["metadata"], strict=True), 1):
+        reason, scores = row["reason"], row["scores"]
+        if (not isinstance(reason, str) or not isinstance(scores, dict)
+                or (not (reason and not scores) and set(scores) != set(names))
+                or not all(_valid(s) for s in scores.values())):
+            raise ValueError("Invalid baseline comparison row.")
+        rejected += bool(reason)
+        labels = []
+        for name in names:
+            raw = scores.get(name)
+            hits = []
+            if not reason:
+                for j, value in enumerate(raw):
+                    if value >= V2_THRESHOLD:
+                        hits.append(("R6G", "MB", "Ade")[j])
+                        totals[name][j] += 1
+            label = "REJECTED" if reason else "+".join(hits) or "UNKNOWN"
+            labels.append(label)
+            pos = meta["position_mm"] or {}
+            data.append([session_id, frames["started_utc"], i, *(pos.get(a) for a in "XYZ"),
+                         meta["power"], meta["integration_ms"], frames["calibration_offset"],
+                         name, V2_THRESHOLD, *(raw or [None]*3), label, reason])
+        if i <= 10:
+            preview.append(f"{i}  " + ("REJECTED " + reason if reason else " | ".join(labels)))
+    folder = root.parent / "Machine_Learning" / "comparisons"
+    filename = f"{session_id}_baseline_{uuid4().hex[:10]}.csv"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / filename).open("x", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow(["session_id", "started_utc", "point", "x_mm", "y_mm", "z_mm", "power",
+                             "integration_ms", "offset_cm_1", "model", "threshold", "raw_R6G", "raw_MB",
+                             "raw_adenine", "prediction", "shared_qc_rejection"])
+            for fields in data:
+                writer.writerow(["'"+v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))
+                                  else v for v in fields])
+    except OSError as exc:
+        raise ValueError("Could not save comparison CSV. Check Machine_Learning/comparisons.") from exc
+    csv_path = "Machine_Learning/comparisons/" + filename
+    message = [f"{session_id} | {len(rows)-rejected}/{len(rows)} passed shared QC | threshold 0.50",
+               "Candidate counts (R6G / MB / Adenine)"]
+    message.extend(f"{title}  " + " / ".join(map(str, totals[name])) for title, name in zip(display, names))
+    message.extend(["Point  " + " | ".join(display), *preview])
+    if len(rows) > 10:
+        message.append("First 10 points shown. All points in CSV.")
+    message.extend(["Raw scores on rejected spectra are for audit only.", csv_path])
+    return dict(message="\n".join(message), session_id=session_id, point_count=len(rows),
+                rejected=rejected, report_file=csv_path)
+
+
+def predict(model, root, session_id):
+    if model not in CAPABILITIES["Machine_Learning"] or model == COMPARE:
+        raise ValueError("Unknown Raman model.")
+    v2 = model == "pca_svm_v2"
+    frames = read_frames(root, session_id, v2=v2 or model in BASELINES)
+    worker = WORKER.with_name("ml_v2.py") if v2 else WORKER
+    rows = _literature(model, frames) if model in BASELINES else _run_worker(model, frames, worker)
+    threshold, count, note = THRESHOLD, len(frames), ""
+    if model in BASELINES:
+        threshold, count = V2_THRESHOLD, len(frames["points"])
+        note = " | literature adaptation | shared V2 QC"
+    if v2:
+        if (not isinstance(rows, dict) or rows.get("version") != "pca_svm_v2.1"
+                or rows.get("threshold") != V2_THRESHOLD):
+            raise ValueError("Incompatible PCA-SVM V2 result.")
+        threshold, rows = rows["threshold"], rows.get("rows")
+        count = len(frames["points"])
+        source = "calibrated" if frames["calibrated"] else "factory"
+        note = f" | V2.1 experimental | {source} axis {frames['calibration_offset']:+.3f} cm^-1"
+    if not isinstance(rows, list) or len(rows) != count:
         raise ValueError("Model result count does not match the session.")
-    messages = [f"{model} | {session_id} | candidate threshold {THRESHOLD:.2f}"]
+    messages = [f"{model} | {session_id} | candidate threshold {threshold:.2f}{note}"]
     points = []
     for i, row in enumerate(rows, 1):
         scores, reason = row["scores"], row["reason"]
@@ -75,11 +201,10 @@ def predict(model, root, session_id):
             messages.append(f"Point {i}: REJECTED ({reason})")
             points.append(dict(point=i, scores=[], candidates=[], reason=reason))
             continue
-        if (not isinstance(scores, list) or len(scores) != len(TARGETS)
-                or not all(type(s) in (int, float) and math.isfinite(s) and 0 <= s <= 1 for s in scores)):
+        if not _valid(scores):
             raise ValueError("Invalid Raman model scores.")
         pairs = list(zip(TARGETS, scores))
-        labels = [name for name, s in pairs if s >= THRESHOLD]
+        labels = [name for name, s in pairs if s >= threshold]
         detail = ", ".join(f"{name} {s:.4f}" for name, s in pairs)
         messages.append(f"Point {i}: {' + '.join(labels) or 'UNKNOWN'} | {detail}")
         points.append(dict(point=i, scores=scores, candidates=labels, reason=""))

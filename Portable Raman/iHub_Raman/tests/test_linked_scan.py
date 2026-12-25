@@ -5,6 +5,7 @@ import os
 import time
 import unittest
 from concurrent.futures import Future
+from contextlib import ExitStack
 from dataclasses import replace
 from unittest.mock import Mock, call, patch
 
@@ -127,6 +128,56 @@ class LinkedScanTests(WorkflowFixture):
             self.ctl.thread.join(.05)
         self.assertFalse(self.ctl.thread.is_alive())
 
+    def test_first_frame_wait_once_per_sdk_on_for_focus_line_and_grid(self):
+        for plan in (self.focus, self.plan, self.build("grid_scan")):
+            with self.subTest(mode=plan.illumination_mode), ExitStack() as device:
+                folder = self.base / w.session_id()
+                folder.mkdir()
+                light = FocusLight(folder, plan, self.cancel, lambda: True, self.ctl.report)
+                self.sensor.configure_integration(plan.integration_ms)
+                self.events.clear()
+                timestamps = []
+                self.on_frame.side_effect = lambda index: timestamps.append(time.monotonic())
+
+                def poll():
+                    light.observe(self.stage.check_ready())
+
+                try:
+                    with patch.object(light, "_wait_before_first_frame", wraps=light._wait_before_first_frame) as wait:
+                        light.capture(self.sensor, device, poll)
+                        light.capture(self.sensor, device, poll)
+                        wait.assert_called_once()
+                finally:
+                    light.shutdown(self.sensor)
+                self.assertEqual([e[0] for e in self.events], ["on", "frame", "frame", "off"])
+                self.assertGreaterEqual(timestamps[0] - light._on_at, .5)
+                record = json.loads((folder / "illumination.json").read_bytes())
+                self.assertEqual(record["first_frame_wait_ms"], 500)
+                self.assertGreaterEqual(record["first_frame_request_after_on_ms"], 500)
+                self.assertTrue(record["off_verified"])
+
+    def test_stop_during_first_frame_wait_closes_stream_without_capture(self):
+        self.folder.mkdir()
+        light = FocusLight(self.folder, self.plan, self.cancel, lambda: True, self.ctl.report)
+        self.sensor.configure_integration(self.plan.integration_ms)
+
+        def poll():
+            light.observe(self.stage.check_ready())
+            if light.enabled.is_set() and time.monotonic() - light._on_at >= .04:
+                self.assertFalse(light.acquiring)
+                self.cancel.set()
+
+        with ExitStack() as device:
+            try:
+                with self.assertRaises(InterruptedError):
+                    light.capture(self.sensor, device, poll)
+            finally:
+                light.shutdown(self.sensor)
+        self.assertEqual(self.events, [("on", self.plan.preset), ("off", 0)])
+        self.assertNotIn("first_frame_request_after_on_ms", light.record)
+        self.assertTrue(light.record["off_verified"])
+        self.on_frame.assert_not_called()
+
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell required")
     def test_y_line_workflow_through_compiled_bridge_without_usb(self):
         from raman import spectrometer as spec
@@ -143,6 +194,7 @@ class LinkedScanTests(WorkflowFixture):
             w.acquire(self.folder, self.plan, False, self.cancel, self.ctl.report, light=light,
                       reviewed_home=self.plan.review(self.stage.check_ready()))
         self.assertTrue(verified_interval(light.record["laser_steps"], Power.LOW, 10, live=True))
+        self.assertGreaterEqual(light.record["first_frame_request_after_on_ms"], 500)
         self.assertGreaterEqual(light.record["first_off_query_ms"], 80)
         self.assertEqual(len(self.events), 9)
         self.assertEqual([json.loads((self.folder/f"point_{i:04d}.json").read_bytes())["counts"][0]

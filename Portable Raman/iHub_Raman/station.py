@@ -16,7 +16,7 @@ from raman import appearance, ihub, spectrum_ui, transfer
 from raman.spectrum_data import load_frame
 from raman.appearance import BASE, INK, MUTED, PAPER
 from raman.controller import Controller, MANUAL_LASER
-from raman.focus_light import OFF_REVIEW
+from raman.focus_light import FIRST_FRAME_WAIT_MS, OFF_REVIEW
 from raman.wheel import WheelReview, monitor_bounds
 from raman.manual import prepare
 from raman.motion import SERIALS, ACTUATOR_MODEL, COUNTS_PER_MM, active_limits, software_limits, home_snapshot
@@ -607,7 +607,7 @@ class Station:
         self.laser_ready=None
         self.ld_btn.state(["disabled"])
 
-    def footer_action(self,caption,detail,run,*,completion=None,continuous_xy=False):
+    def footer_action(self,caption,detail,run,*,completion=None):
         """One local decision in the status bar. A check or timeout can never start hardware."""
         if self.review_panel is not None or self.pending_review is not None or self.laser_deadline is not None:
             if completion is not None:
@@ -628,10 +628,7 @@ class Station:
             # Cancel, expiry, Esc and window close all destroy this panel.
             panel.bind("<Destroy>",lambda e:completion.cancel() if e.widget is panel else None)
         label=ttk.Label(panel,text=detail,anchor="w",width=1)
-        approved=tk.BooleanVar(panel, value=False) if continuous_xy else None
         def commit():
-            if approved is not None and not approved.get():
-                return
             if self.review_panel is not panel:
                 return
             with ctl.lock:
@@ -653,11 +650,6 @@ class Station:
         confirm.pack(side="right",padx=(4,0))
         cancel=ttk.Button(panel,text="Cancel",command=self.clear_review)
         cancel.pack(side="right",padx=4)
-        if approved is not None:
-            confirm.state(["disabled"])
-            ttk.Checkbutton(panel,text="SOP permits continuous XY · Path and dose checked",
-                            variable=approved, command=lambda:confirm.state(
-                                ["!disabled" if approved.get() else "disabled"])).pack(side="right",padx=4)
         label.pack(side="left",fill="x",expand=True)
         panel.place(x=0,y=0,relwidth=1,relheight=1)
         panel.lift()
@@ -802,7 +794,8 @@ class Station:
                 note.config(text=f"Home Z from {z_count/COUNTS_PER_MM:.5f} mm ({z_count} counts) with laser OFF. "
                                  "Check the full Home path.\n"
                                  f"Z {plan.start:g} → {plan.last_target_mm:.5f} mm · {plan.settings_label}\n"
-                                 f"{plan.intervals+1} coarse + 11 fine + 1 repeat · {plan.light_timeout_s} s timeout\n"
+                                 f"SDK ON → first frame ≥{FIRST_FRAME_WAIT_MS} ms · {plan.light_timeout_s} s timeout\n"
+                                 f"{plan.intervals+1} coarse + 11 fine + 1 repeat\n"
                                  "After SDK OFF, Z stays at the confirmed focus."
                                  + (f"\nFirst sample at Home. Fine moves start at ≥{plan.clearance:.6f} mm."
                                     if plan.start==0 else ""))
@@ -858,7 +851,7 @@ class Station:
             preset=f"{plan.preset.label} · {plan.integration_ms} ms"
             xs,ys=zip(*plan.grid())
             source="Manual" if plan.manual else "Focus"
-            limits=(f"Continuous · {plan.light_timeout_s} s timeout · X {min(xs):g}–{max(xs):g}"
+            limits=(f"Continuous XY · {plan.exposure_count} points · {plan.light_timeout_s} s timeout · X {min(xs):g}–{max(xs):g}"
                     f"  Y {min(ys):g}–{max(ys):g} · {source} Z {plan.sample_z:.5f} mm")
         else:
             name=f"{plan.nx}×{plan.ny} scan"
@@ -877,14 +870,13 @@ class Station:
                     completion.set_exception(RuntimeError(f"{name} could not start. Check the local controller."))
                 raise
         route="Local + VT ARC folder" if linked else "Local only"
-        if not isinstance(plan,ScanPlan):
-            limits="Home Z · "+limits
         if isinstance(plan,ScanPlan):
-            self.footer_action(f"Start {name} · {preset}",f"{route} · {limits}",start,
-                               completion=completion,continuous_xy=True)
+            scan="Grid Scan" if plan.operation=="grid_scan" else f"{plan.axis} Scan"
+            caption=f"Confirm SOP, path & dose · Start {scan} · {preset}"
         else:
-            self.footer_action(f"SOP verified · Start {name} · {preset}",
-                               f"{route} · {limits}",start,completion=completion)
+            limits="Home Z · "+limits
+            caption=f"SOP verified · Start {name} · {preset}"
+        self.footer_action(caption,f"{route} · {limits}",start,completion=completion)
 
     def capture_dark(self):
         ms=validate_integration(self.integration.get())

@@ -105,8 +105,9 @@ def _service(metadata, operation):
     return service
 
 
-def _campaign(broker, metadata, operation):
-    title, description = OPERATIONS[operation]
+def _campaign(broker, metadata, operation, *, title=None, description=None):
+    if title is None:
+        title, description = OPERATIONS[operation]
     service = _service(metadata, operation)
     action, renderer = service["id"], _id()
     text = {

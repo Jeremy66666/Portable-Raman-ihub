@@ -10,7 +10,7 @@ from intersect_sdk import (
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .capabilities import RAMAN_SERVICE, TRANSFER_SERVICE, ML_SERVICE
-from .machine_learning import PYTHON as ML_PYTHON, predict
+from .machine_learning import PYTHON as ML_PYTHON, compare, predict
 from .transfer import SESSION_ID
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -225,7 +225,7 @@ class GlobusTransfer(_Desktop):
 class MLRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
-                            description="Completed local session ID. Leave blank when connected to Auto Focus or Globus Transfer.")
+                              description="Completed local session ID. Leave blank for a direct scan, Auto Focus or transfer connection.")
 
 
 class PointPrediction(BaseModel):
@@ -240,6 +240,13 @@ class MLResult(Result):
     model: str
     targets: list[str]
     points: list[PointPrediction]
+
+
+class ComparisonResult(Result):
+    session_id: str
+    point_count: int
+    rejected: int
+    report_file: str
 
 
 class MachineLearning(IntersectBaseCapabilityImplementation):
@@ -267,6 +274,11 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
         return self._predict("pca_svm", request)
 
     @intersect_message()
+    def pca_svm_v2(self, request: MLRequest) -> MLResult:
+        """Experimental PCA-SVM with session-axis alignment. Compare against known samples."""
+        return self._predict("pca_svm_v2", request)
+
+    @intersect_message()
     def cnn(self, request: MLRequest) -> MLResult:
         """Score the same targets using the SE-ResNet1D mixture model."""
         return self._predict("cnn", request)
@@ -275,6 +287,29 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
     def transformer(self, request: MLRequest) -> MLResult:
         """Score the same targets using the ViT-1D mixture model."""
         return self._predict("transformer", request)
+
+    @intersect_message()
+    def baseline_pca_svm(self, request: MLRequest) -> MLResult:
+        """Literature PCA and RBF-SVM control. No engineered bands or projection features."""
+        return self._predict("baseline_pca_svm", request)
+
+    @intersect_message()
+    def baseline_cnn(self, request: MLRequest) -> MLResult:
+        """Liu-style DeepCNN adapted to three Raman mixture labels."""
+        return self._predict("baseline_cnn", request)
+
+    @intersect_message()
+    def baseline_ramanformer(self, request: MLRequest) -> MLResult:
+        """RamanFormer classifier adapted to three mixture labels."""
+        return self._predict("baseline_ramanformer", request)
+
+    @intersect_message()
+    def baseline_compare(self, request: MLRequest) -> ComparisonResult:
+        """Compare V2.1 and three literature controls on one session. Save pointwise CSV locally."""
+        try:
+            return ComparisonResult(**compare(self.sessions, request.session_id))
+        except ValueError as exc:
+            raise IntersectCapabilityError(str(exc)) from None
 
 
 # The installed iHub lifecycle parser registers a single capability per service.
