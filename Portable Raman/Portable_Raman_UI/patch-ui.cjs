@@ -31,7 +31,7 @@ const REFERENCES = {
 // Use the active route's project ID. Never mutate shared SWR results or local storage.
 function launcherRows(portable, broker, rows) {
   return rows.filter(row => portable
-    ? String(row.brokerId) === broker && ['Portable_Raman', 'Globus_Transfer'].includes(row.capabilityName)
+    ? String(row.brokerId) === broker && ['Portable_Raman', 'Globus_Transfer', 'Machine_Learning'].includes(row.capabilityName)
     : String(row.brokerId) !== broker);
 }
 
@@ -50,12 +50,18 @@ function services(portable, broker, id, rows) {
   if (!portable) return String(id) === broker ? [] : rows;
   if (String(id) !== broker) return [];
   return rows.filter(row => String(row.broker_id) === broker &&
-    ['portable-raman', 'raman-globus-transfer'].includes(row.name));
+    ['portable-raman', 'raman-globus-transfer', 'raman-machine-learning'].includes(row.name));
+}
+
+// Only the menu label drops the project prefix. Keep the registry name for routing.
+function serviceLabel(portable, broker, row) {
+  const name = portable && String(row.broker_id) === broker ? row.name.replace(/^raman-/, '') : row.name;
+  return name.replaceAll('-', ' ').toUpperCase();
 }
 
 function capabilities(portable, broker, rows) {
   if (!portable) return rows;
-  return rows.filter(row => ['Portable_Raman', 'Globus_Transfer'].includes(row.name) &&
+  return rows.filter(row => ['Portable_Raman', 'Globus_Transfer', 'Machine_Learning'].includes(row.name) &&
     (row.broker_id == null || String(row.broker_id) === broker));
 }
 
@@ -116,6 +122,10 @@ function transform(name, source, broker) {
   const inline = (fn, id, args) => '(' + fn.toString() + ')(' + id + '===' +
     JSON.stringify(PROJECT) + ',' + JSON.stringify(broker) + ',' + args + ')';
   if (name === LAUNCHER) {
+    // The stock 15-character label would trim the final letter of Machine_Learning.
+    source = replaceOne(source, 'children:r.label.substring(0,15)',
+      'children:r.capabilityName==="Machine_Learning"&&String(r.brokerId)===' +
+      JSON.stringify(broker) + '?"Machine Learning":r.label.substring(0,15)');
     // Apply before search and counts. The Create a document section is unchanged.
     return replaceOne(source,
       'l.map(e=>{let a="Browse capabilities"===e.groupName,r=a?',
@@ -154,6 +164,7 @@ function transform(name, source, broker) {
          '(R,{stationProject:r,service:e,optimizerServiceId:M.get(e.id),');
   change('function R({service:e,optimizerServiceId:n,',
          'function R({stationProject,service:e,optimizerServiceId:n,');
+  change('e.name.replaceAll("-"," ").toUpperCase()', inline(serviceLabel, 'stationProject', 'e'));
   change('m=[...g??[],...w??[]].sort((e,t)=>e.name.localeCompare(t.name))',
          'm=' + inline(capabilities, 'stationProject', '[...g??[],...w??[]]') +
          '.sort((e,t)=>e.name.localeCompare(t.name))');
@@ -172,9 +183,11 @@ function test(broker) {
   const unrelated = {brokerId:b[2].id,capabilityName:'Other'};
   const old = {brokerId:1,capabilityName:'Portable_Raman'};
   const globus = {brokerId:Number(broker),capabilityName:'Globus_Transfer'};
-  const all = Object.freeze([ebl,raman,globus,old,stray,unrelated]);
-  assert.deepEqual(launcherRows(p,broker,all), [raman,globus]);
-  assert.deepEqual(launcherRows(other,broker,all), [ebl,old,unrelated]);
+  const ml = {brokerId:Number(broker),capabilityName:'Machine_Learning'};
+  const externalMl = {brokerId:1,capabilityName:'Machine_Learning'};
+  const all = Object.freeze([ebl,raman,globus,ml,old,stray,unrelated,externalMl]);
+  assert.deepEqual(launcherRows(p,broker,all), [raman,globus,ml]);
+  assert.deepEqual(launcherRows(other,broker,all), [ebl,old,unrelated,externalMl]);
   assert.deepEqual(launcherRows(p,broker,[ebl,old]), []);
   assert.deepEqual(brokerOptions(p,broker,b), [b[1]]);
   assert.deepEqual(brokerOptions(other,broker,b), [b[0],b[2]]);
@@ -188,14 +201,48 @@ function test(broker) {
   const svc = [{name:'portable-raman',broker_id:Number(broker)},
                {name:'ebl-automation',broker_id:1},{name:'ald',broker_id:broker}];
   svc.push({name:'raman-globus-transfer',broker_id:broker},{name:'globus-transfer',broker_id:1});
-  assert.deepEqual(services(p,broker,broker,svc), [svc[0],svc[3]]);
+  svc.push({name:'raman-machine-learning',broker_id:broker},{name:'raman-machine-learning',broker_id:1});
+  const local = services(p,broker,broker,svc);
+  assert.deepEqual(local, [svc[0],svc[3],svc[5]]);
+  assert.deepEqual(local.map(row=>serviceLabel(p,broker,row)), ['PORTABLE RAMAN','GLOBUS TRANSFER','MACHINE LEARNING']);
+  assert.equal(serviceLabel(other,broker,svc[6]), 'RAMAN MACHINE LEARNING');
   assert.deepEqual(services(p,broker,'1',svc), []);
   assert.equal(services(other,broker,'1',svc), svc);
   assert.deepEqual(services(other,broker,broker,svc), []);
   const caps = [{name:'Portable_Raman',broker_id:broker},{name:'EBL'}, {name:'Portable_Raman',broker_id:1}];
   caps.push({name:'Globus_Transfer',broker_id:broker},{name:'Globus_Transfer',broker_id:1});
-  assert.deepEqual(capabilities(p,broker,caps), [caps[0],caps[3]]);
+  caps.push({name:'Machine_Learning',broker_id:broker},{name:'Machine_Learning',broker_id:1});
+  assert.deepEqual(capabilities(p,broker,caps), [caps[0],caps[3],caps[5]]);
   assert.equal(capabilities(other,broker,caps), caps);
+  // The editor discovers operations from endpoint metadata. Only a direct
+  // Auto Focus -> Transfer wire uses the legacy browser-generated focus_id.
+  const names = ['open_controller','calibration','auto_focus','line_scan','grid_scan'];
+  const portable = {...caps[0], endpoints_schema:{endpoints:Object.fromEntries(names.map(op=>[op,{}]))}};
+  const [menu] = capabilities(p,broker,[portable]);
+  assert.deepEqual(Object.keys(menu.endpoints_schema.endpoints),names);
+  const chain = ops => {
+    const tasks = ops.map((op,i) => {
+      const metadata = op === 'globus_transfer' ? caps[3] : portable;
+      return {id:op, hierarchy:'capability', operation_id:op, capability:metadata.name,
+              capability_metadata:metadata, task_dependencies:i ? [ops[i-1]] : []};
+    });
+    const ui_edges = ops.slice(1).map((target,i) => ({
+      source:ops[i], target, sourceHandle:'output-right', targetHandle:'input-left',
+      data:{isDependencyEdge:true, data_mapping:[]}
+    }));
+    return {task_groups:[{tasks,ui_edges}]};
+  };
+  for (const scan of ['line_scan','grid_scan']) {
+    const doc = chain(['calibration','auto_focus',scan,'globus_transfer']);
+    const original = structuredClone(doc);
+    const run = bindFocusTransfer(p,broker,broker,doc,()=>assert.fail('Paired upload to focus instead of scan'));
+    assert.deepEqual(run,original);
+    assert.deepEqual(doc,original);
+  }
+  const direct = chain(['auto_focus','globus_transfer']);
+  const paired = bindFocusTransfer(p,broker,broker,direct,()=> 'test-link');
+  for (const node of paired.task_groups[0].tasks) assert.equal(node.manual_input_values.focus_id,'test-link');
+  for (const node of direct.task_groups[0].tasks) assert.equal(node.manual_input_values,undefined);
   assert.throws(()=>replaceOne('a','b','x'));
   assert.throws(()=>replaceOne('aa','a','x'));
   console.log('Passed project, broker, service, capability and blank campaign checks for Portable and PCL.');

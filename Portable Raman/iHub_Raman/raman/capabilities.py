@@ -4,8 +4,10 @@
 # The unqualified globus-transfer service belongs to EBL.
 RAMAN_SERVICE = "portable-raman"
 TRANSFER_SERVICE = "raman-globus-transfer"
+ML_SERVICE = "raman-machine-learning"
 
 CAPABILITIES = {
-    "Portable_Raman": frozenset({"open_controller", "auto_focus"}),
+    "Portable_Raman": frozenset({"open_controller", "calibration", "auto_focus", "grid_scan", "line_scan"}),
     "Globus_Transfer": frozenset({"globus_transfer"}),
+    "Machine_Learning": frozenset({"pca_svm", "cnn", "transformer"}),
 }

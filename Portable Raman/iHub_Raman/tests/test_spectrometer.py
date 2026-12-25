@@ -127,7 +127,9 @@ namespace WRRUSB2_DLL {
 class OfflineCaptureTest(unittest.TestCase):
     def setUp(self):
         host = patch.object(spec, "_HOST", _FAKE_HOST)
-        environment = patch.dict(os.environ, TEST_SDK=_FAKE_SDK, TEST_CASE=self._testMethodName[5:])
+        sdk = _FAKE_SDK.replace("count = 2; index = 0;",
+                               "count = enabled == 1 ? 1 : 2; index = enabled == 1 ? 4 : 0;")
+        environment = patch.dict(os.environ, TEST_SDK=sdk, TEST_CASE=self._testMethodName[5:])
         host.start()
         environment.start()
         self.addCleanup(host.stop)
@@ -159,6 +161,10 @@ class OfflineCaptureTest(unittest.TestCase):
         with spec.Spectrometer(__file__) as sdk:
             for dark in (True, False, False, True):
                 self.assertEqual(sdk.capture(dark=dark)[0], 100 if dark else 777)
+                if not dark:
+                    self.assertTrue(spec.clean_scan_off(sdk.last_steps, spec.Power.LOW))
+                    self.assertTrue(any("Scan frame 1/1 read" in s for s in sdk.last_steps))
+                    self.assertTrue(any("Preset reapplied after ON 1" in s for s in sdk.last_steps))
 
     def _failure(self, error):
         with spec.Spectrometer(__file__) as sdk:

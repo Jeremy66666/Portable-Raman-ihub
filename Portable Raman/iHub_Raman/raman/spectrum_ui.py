@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .analysis import fit_peak, read_viewer_csv
 from .appearance import BASE
+from .motion import COUNTS_PER_MM
 from .plot import peaks
 from .spectrum_data import reference_proposal, current_reference
 from .spectrometer import Power
@@ -93,21 +94,55 @@ def fit_dialog(app):
     app.show(win)
 
 
-def calibration_dialog(app):
+def calibration_dialog(app, *, completion=None, reference_id=None, focused_session=""):
     ctl=app.ctl
     with ctl.lock:
         ctl._idle()
-        current=ctl.reference_frame if ctl.frame is ctl.reference_frame and app.plot.frame is ctl.frame else None
+        current=ctl.reference_frame if ctl.frame is ctl.reference_frame else None
+        if focused_session:
+            if (not current or current.get("session_id")!=focused_session
+                    or current.get("phase")!="reference" or current.get("reference_kind")!="silicon_focus"):
+                raise RuntimeError("The confirmed Auto Focus repeat is unavailable. Restart the Campaign.")
+        elif (not current or current.get("reference_kind")=="silicon_focus"
+              or app.plot.frame is not current
+              or (completion is not None and (not reference_id or current.get("session_id")!=reference_id))):
+            current=None
     win,panel=app.dialog("Calibration Settings")
+    capturing=False
+    choice={}
+    if completion is not None:
+        def dismissed(event):
+            if event.widget is win and not capturing and not completion.done():
+                reason=choice.get("rejection")
+                if reason:
+                    stopped="Scan and upload" if focused_session else "Sample Auto Focus, scan and upload"
+                    completion.set_exception(RuntimeError(
+                        f"Calibration not applied. {reason} {stopped} did not start."))
+                else:
+                    completion.cancel()
+        win.bind("<Destroy>",dismissed)
+        next_step="the scan" if focused_session else "sample Auto Focus"
+        ttk.Label(panel,text=f"iHub · Apply a valid silicon reference to continue to {next_step}.",
+                  wraplength=500).pack(anchor="w",pady=(0,6))
     ttk.Label(panel,text=f"{ID[0]}   ·   S/N {ID[1]}   ·   Single-crystal silicon 520.6 cm⁻¹").pack(anchor="w")
     ttk.Label(panel,text=profile_text(ctl),wraplength=515).pack(anchor="w",pady=(4,10))
     box=ttk.LabelFrame(panel,text="Wavenumber calibration",padding=10)
     box.pack(fill="x")
-    ttk.Label(box,text="Use a focused silicon reference. No stage motion or autofocus.").pack(anchor="w")
-    ttk.Label(box,text="One dark and one Low exposure, or a dark-subtracted Viewer CSV.").pack(anchor="w")
-    ttk.Label(box,text="Calibration always uses dark-subtracted counts.").pack(anchor="w")
-    buttons=ttk.Frame(box)
-    buttons.pack(fill="x",pady=(9,7))
+    if focused_session:
+        ttk.Label(box,text=f"Auto Focus · {focused_session}\n"
+                  "Using the confirmed focus repeat and its matching dark. "
+                  "Calibration adds no motion or exposure. Keep the same silicon sample, "
+                  "setup and focal plane through the scan.",
+                  wraplength=480).pack(anchor="w")
+    else:
+        if completion is not None:
+            ttk.Label(box,text="Silicon out of focus? Connect Auto Focus before Calibration "
+                      "in the Campaign to use its confirmed repeat.",wraplength=480).pack(anchor="w")
+        ttk.Label(box,text="Already focused? Capture Reference stays at the current XYZ and takes "
+                  "one dark and one Low exposure. You can also use a dark-subtracted Viewer CSV.",
+                  wraplength=480).pack(anchor="w")
+        buttons=ttk.Frame(box)
+        buttons.pack(fill="x",pady=(9,7))
     use_fit=tk.BooleanVar(value=app.cal_fit)
     source_label=ttk.Label(box,wraplength=480)
     fit_check=ttk.Checkbutton(box,text="Use Lorentzian fitting",variable=use_fit)
@@ -117,12 +152,12 @@ def calibration_dialog(app):
     result.pack(anchor="w")
     actions=ttk.Frame(panel)
     actions.pack(fill="x",pady=(12,0))
-    choice={}
 
     def preview():
         app.cal_fit=use_fit.get()
         apply_btn.state(["disabled"])
         choice.pop("proposal",None)
+        choice.pop("rejection",None)
         frame=choice.get("frame")
         if not frame:
             source_label.config(text="No reference selected.")
@@ -130,17 +165,35 @@ def calibration_dialog(app):
             return
         src=choice["source"]
         viewer="file" in src
-        source_label.config(text=src["file"]+"   ·   "+src["date"] if viewer else "Station   ·   "+frame["utc"])
+        focused=frame.get("reference_kind")=="silicon_focus"
+        where=""
+        if focused:
+            z=frame["position_mm"]["Z"]
+            where=f"Silicon repeat at Z {z:.5f} mm. "
+        elif "reviewed_counts" in frame:
+            z_count=frame["reviewed_counts"]["Z"]
+            where=f"Stationary reference at Z {z_count/COUNTS_PER_MM:.5f} mm ({z_count} counts). "
+        source_label.config(text=src["file"]+"   ·   "+src["date"] if viewer else where+frame["utc"])
         try:
             p=reference_proposal(frame,app.cal_fit)
         except (ValueError, ArithmeticError) as exc:
-            result.config(text=f"Not applied. {exc}")
+            if focused_session:
+                hint=" Check the silicon sample and repeat Auto Focus before calibrating."
+            elif completion is not None:
+                hint=" Use a focused reference or connect Auto Focus before Calibration."
+            else:
+                hint=" Check focus and the silicon reference."
+            choice["rejection"]=where+str(exc)+hint
+            result.config(text=f"Not applied. {exc}{hint}")
+            if completion is not None:
+                app.raman.append("Calibration · "+choice["rejection"])
             return
         info=(f"Measured {p['peak_cm_1']:.3f} cm⁻¹   ·   Target 520.600 cm⁻¹\n"
               f"New wavelength {p['excitation_nm']:.5f} nm   ·   "
               f"Total offset {p['offset_cm_1']:+.3f} cm⁻¹")
         if not current_reference(frame):
             info+="\nArchive preview only. Choose a reference measured today to apply."
+            choice["rejection"]="A reference measured today is required."
         else:
             choice["proposal"]=p
             apply_btn.state(["!disabled"])
@@ -169,11 +222,14 @@ def calibration_dialog(app):
             result.config(text=str(exc))
 
     def capture():
+        nonlocal capturing
         try:
             preview()
             reviewed=ctl.reference_ready(Power.LOW)
+            z=reviewed[1]["Z"]/COUNTS_PER_MM
             opened=time.monotonic()
             if not messagebox.askokcancel("Confirm one Low reference",
+                    f"Fixed Z {z:.5f} mm. Confirm the silicon is already in focus.\n\n"
                     "One dark frame and one Low 5 mW nominal exposure at the current position. "
                     "No motion, upload or automatic repeat. The power selector is ignored.\n\n"
                     "Invisible 785 nm Class 3B laser. Emission can exceed 100 ms. "
@@ -185,8 +241,12 @@ def calibration_dialog(app):
                 return
             if time.monotonic()-opened>60 or app.root.state() not in ("normal","zoomed"):
                 raise RuntimeError("Review expired or station window unavailable.")
+            if completion is not None and completion.done():
+                raise RuntimeError("Campaign expired. Close this window.")
             ctl.last_ui_tick=time.monotonic()
             app.await_reference=ctl.capture_reference(reviewed)["session_id"]
+            app.calibration_waiter=completion
+            capturing=True
             win.destroy()
             app.stop_btn.focus_set()
         except (RuntimeError, ValueError) as exc:
@@ -201,6 +261,8 @@ def calibration_dialog(app):
         check=("The CSV does not identify the spectrometer. I verified the original file, "
                "its acquisition settings and its instrument serial on site." if "file" in src else
                "I verified safe shutdown after the reference exposure.")
+        if focused_session:
+            check+=" The sample and setup are unchanged since Auto Focus. I will keep the same sample, setup and focal plane through the scan."
         if not messagebox.askokcancel("Apply calibration",
                 f"{check}\n\nI confirm a focused, unsaturated single-crystal silicon reference "
                 f"from {ID[0]} S/N {ID[1]}.\n\n"
@@ -209,8 +271,19 @@ def calibration_dialog(app):
                 default="cancel",parent=win):
             return
         try:
-            ctl.set_calibration(p,src,frame)
+            if completion is not None and completion.done():
+                raise RuntimeError("Campaign expired. Close this window.")
+            if focused_session:
+                ctl.set_calibration(p,src,frame,focused_session=focused_session)
+            else:
+                ctl.set_calibration(p,src,frame)
             app.raman.append(profile_text(ctl))
+            if completion is not None and not completion.done():
+                applied=dict(state="APPLIED",calibration_id=ctl.calibration_id,
+                             offset_cm_1=ctl.profile["offset_cm_1"])
+                if focused_session:
+                    applied["session_id"]=focused_session
+                completion.set_result(applied)
             win.destroy()
         except (OSError, ValueError, RuntimeError) as exc:
             result.config(text=str(exc))
@@ -230,16 +303,21 @@ def calibration_dialog(app):
         if app.pending_review is None:
             result.config(text="Checking USB before reference capture. Close to cancel.")
             app.safe(lambda:app.before_operation(capture,owner=win))
-    ttk.Button(buttons,text="Capture Reference...",command=request_reference).pack(side="left")
-    ttk.Button(buttons,text="Viewer CSV...",command=select_viewer).pack(side="left",padx=7)
+    if not focused_session:
+        ttk.Button(buttons,text="Capture Reference...",command=request_reference).pack(side="left")
+        ttk.Button(buttons,text="Viewer CSV...",command=select_viewer).pack(side="left",padx=7)
     fit_check.config(command=preview)
-    ttk.Button(actions,text="Reset to 785 nm",command=reset).pack(side="left")
+    if completion is None and not focused_session:
+        ttk.Button(actions,text="Reset to 785 nm",command=reset).pack(side="left")
     ttk.Button(actions,text="Close",command=win.destroy).pack(side="right")
     apply_btn=ttk.Button(actions,text="Apply...",command=apply)
     apply_btn.pack(side="right",padx=7)
     if current:
         choice.update(frame=current,source=dict(origin="Station",session_id=current["session_id"],date=current["utc"]))
-    if app.plot.frame and app.plot.frame.get("format")=="RamanSpectrumViewer":
+        if current.get("reference_kind")=="silicon_focus":
+            choice["source"].update(kind="silicon_focus",z_mm=current["position_mm"]["Z"],
+                                    spectrum="point_0001.json",dark="dark.json")
+    if not focused_session and completion is None and app.plot.frame and app.plot.frame.get("format")=="RamanSpectrumViewer":
         use_viewer(app.plot.frame,app.plot.frame["viewer_name"] or "Viewer export")
     else:
         preview()

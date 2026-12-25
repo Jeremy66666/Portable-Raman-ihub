@@ -42,10 +42,10 @@
                         "$ref": "#/components/messageTraits/commonHeaders"
                       },
                       "payload": {
-                        "$ref": "#/components/schemas/Result"
+                        "$ref": "#/components/schemas/FocusResult"
                       }
                     },
-                    "description": "Open local settings. Save locally unless connected to Globus Transfer."
+                    "description": "Wait for local approval, acquisition, verified shutdown and a saved focus plane."
                   },
                   "subscribe": {
                     "message": {
@@ -58,7 +58,91 @@
                         "$ref": "#/components/schemas/Annotated"
                       }
                     },
-                    "description": "Open local settings. Save locally unless connected to Globus Transfer."
+                    "description": "Wait for local approval, acquisition, verified shutdown and a saved focus plane."
+                  }
+                },
+                "calibration": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/CalibrationResult"
+                      }
+                    },
+                    "description": "Review the connected Auto Focus silicon repeat or a standalone reference. Continue after Apply."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/CalibrationRequest"
+                      }
+                    },
+                    "description": "Review the connected Auto Focus silicon repeat or a standalone reference. Continue after Apply."
+                  }
+                },
+                "grid_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanResult"
+                      }
+                    },
+                    "description": "Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanRequest"
+                      }
+                    },
+                    "description": "Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."
+                  }
+                },
+                "line_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanResult"
+                      }
+                    },
+                    "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanRequest"
+                      }
+                    },
+                    "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
                   }
                 },
                 "open_controller": {
@@ -92,7 +176,7 @@
                 "type": "string",
                 "title": "Status"
               },
-              "description": "Open the local controller or review Auto Focus.",
+              "description": "Open the local controller and review acquisitions at the instrument.",
               "components": {
                 "schemas": {
                   "IntersectCoreStatus": {
@@ -163,13 +247,176 @@
                     "properties": {
                       "focus_id": {
                         "default": "",
-                        "description": "Set by the Campaign editor for a direct Auto Focus to Globus Transfer connection. Leave blank.",
+                        "description": "Assigned by the dedicated Campaign service. Leave blank.",
                         "pattern": "^(?:[0-9a-f]{32})?$",
                         "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "default": "",
+                        "description": "Leave blank. A connected Calibration supplies this ID.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Calibration Id",
                         "type": "string"
                       }
                     },
                     "title": "FocusRequest",
+                    "type": "object"
+                  },
+                  "FocusResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "confirmed_z_mm": {
+                        "title": "Confirmed Z Mm",
+                        "type": "number"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "confirmed_z_mm",
+                      "status"
+                    ],
+                    "title": "FocusResult",
+                    "type": "object"
+                  },
+                  "CalibrationRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "session_id": {
+                        "default": "",
+                        "description": "Leave blank. A connected Auto Focus supplies its silicon repeat.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "CalibrationRequest",
+                    "type": "object"
+                  },
+                  "CalibrationResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "pattern": "^[0-9a-f]{32}$",
+                        "title": "Calibration Id",
+                        "type": "string"
+                      },
+                      "offset_cm_1": {
+                        "title": "Offset Cm 1",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "calibration_id",
+                      "offset_cm_1"
+                    ],
+                    "title": "CalibrationResult",
+                    "type": "object"
+                  },
+                  "ScanRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Assigned by the dedicated Campaign service. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "default": "",
+                        "description": "Assigned only when Calibration follows Auto Focus.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Calibration Id",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "description": "Connect Auto Focus to reuse its plane, or leave blank to hold the current Z.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "ScanRequest",
+                    "type": "object"
+                  },
+                  "ScanResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "confirmed_z_mm": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Confirmed Z Mm"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      },
+                      "manual_z_mm": {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Manual Z Mm"
+                      },
+                      "focus_session_id": {
+                        "title": "Focus Session Id",
+                        "type": "string"
+                      },
+                      "point_count": {
+                        "title": "Point Count",
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "confirmed_z_mm",
+                      "status",
+                      "focus_session_id",
+                      "point_count"
+                    ],
+                    "title": "ScanResult",
                     "type": "object"
                   },
                   "Result": {
@@ -326,10 +573,10 @@
                   "$ref": "#/components/messageTraits/commonHeaders"
                 },
                 "payload": {
-                  "$ref": "#/components/schemas/Result"
+                  "$ref": "#/components/schemas/FocusResult"
                 }
               },
-              "description": "Open local settings. Save locally unless connected to Globus Transfer."
+              "description": "Wait for local approval, acquisition, verified shutdown and a saved focus plane."
             },
             "subscribe": {
               "message": {
@@ -342,7 +589,7 @@
                   "$ref": "#/components/schemas/Annotated"
                 }
               },
-              "description": "Open local settings. Save locally unless connected to Globus Transfer."
+              "description": "Wait for local approval, acquisition, verified shutdown and a saved focus plane."
             }
           }
         },
@@ -384,7 +631,7 @@
                         "$ref": "#/components/schemas/TransferResult"
                       }
                     },
-                    "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+                    "description": "Transfer the completed folder and wait for verification, or open the local picker."
                   },
                   "subscribe": {
                     "message": {
@@ -397,7 +644,7 @@
                         "$ref": "#/components/schemas/TransferRequest"
                       }
                     },
-                    "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+                    "description": "Transfer the completed folder and wait for verification, or open the local picker."
                   }
                 }
               },
@@ -477,8 +724,8 @@
                     "properties": {
                       "focus_id": {
                         "default": "",
-                        "description": "Set by the Campaign editor for a direct Auto Focus to Globus Transfer connection. Leave blank.",
-                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "description": "Assigned from the Campaign connection. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32}|unlinked)?$",
                         "title": "Focus Id",
                         "type": "string"
                       },
@@ -670,7 +917,7 @@
                   "$ref": "#/components/schemas/TransferResult"
                 }
               },
-              "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+              "description": "Transfer the completed folder and wait for verification, or open the local picker."
             },
             "subscribe": {
               "message": {
@@ -683,7 +930,7 @@
                   "$ref": "#/components/schemas/TransferRequest"
                 }
               },
-              "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+              "description": "Transfer the completed folder and wait for verification, or open the local picker."
             }
           },
           "manual_input_values": {

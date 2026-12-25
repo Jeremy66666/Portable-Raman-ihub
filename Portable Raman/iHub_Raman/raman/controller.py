@@ -1,6 +1,7 @@
 """One controller per station. Only the local UI can approve a physical plan."""
 import copy
 from collections import deque
+from dataclasses import replace
 import json
 import re
 import secrets
@@ -16,6 +17,7 @@ from .motion import Kinesis, MotionError, active_limits, software_limits, home_s
 from .spectrometer import Power, Spectrometer, validate_integration
 from .spectrum_data import current_reference, reference_proposal
 from .zero_focus import ZeroPlan
+from .linked_scan import FocusPlane, ScanPlan
 from .focus_light import (FocusLight, FocusOffReview, OFF_REVIEW, export_recovered_focus, off_summary,
                           retry_readback_only, saved_repeat_notice)
 
@@ -43,23 +45,34 @@ class Controller:
         self.last_probe = 0
         self.last_ui_tick = 0.
         self.focus_light = None
+        self.linked_scan = None
         self.live = None
         self.manual_marker = self.data / "laser_checks" / "manual_pending.json"
         self.laser_fault = self.manual_marker.exists()
         self.profile_path = self.data.parent / "Portable_Raman_Config" / "calibration.json"
         self.profile = None
+        self.calibration_id = ""
+        self.focus_plane = None
         self.profile_error = ""
         self.reference_frame = None
+        self.reference_plane = None
         try:
             self.profile = calibration.load_profile(self.profile_path, ID[1])
         except (ValueError, OSError) as exc:
             self.profile_error = str(exc)
             self.report(message=f"Calibration unavailable. Using nominal 785 nm. {exc}")
 
-    def set_calibration(self, proposal=None, source=None, frame=None):
+    def set_calibration(self, proposal=None, source=None, frame=None, *, focused_session=""):
         """Local settings only. Arming a scan locks the current calibration."""
         with self.lock:
             self._idle()
+            plane = self.reference_plane if focused_session else None
+            if focused_session and (
+                    plane is None or plane.session_id != focused_session or not proposal
+                    or not frame or frame.get("reference_kind") != "silicon_focus"
+                    or frame.get("session_id") != focused_session or not source
+                    or source.get("origin") != "Station" or self.manual_marker.exists()):
+                raise ValueError("This calibration no longer matches the confirmed focus.")
             if proposal is None:
                 calibration.reset_profile(self.profile_path, ID[1])
                 self.profile = None
@@ -76,6 +89,10 @@ class Controller:
                 if proposal != reference_proposal(frame, proposal["method"] == "Lorentzian"):
                     raise ValueError("The spectrum changed. Review the reference again.")
                 self.profile = calibration.save_profile(self.profile_path, ID[1], proposal, source)
+            self.calibration_id = secrets.token_hex(16) if self.profile else ""
+            # Only a correction calculated from this exact repeat may retain Z.
+            self.focus_plane = replace(plane, calibration_id=self.calibration_id) if plane else None
+            self.reference_plane = None
             self.profile_error = ""
             self.reference_frame = None
             self.report(message="Wavenumber settings saved for future acquisitions. Saved spectra unchanged.")
@@ -137,6 +154,9 @@ class Controller:
 
     def _queue(self, state, message, job, *, completion=None, **fields):
         self._idle(checking=state=="CHECKING")
+        self.reference_plane = None
+        if state != "CHECKING":
+            self.focus_plane = None
         self.cancel.clear()
         self.hold.clear()
         self.active = True
@@ -192,6 +212,19 @@ class Controller:
                 return notice
             if pending.get("operation")=="Calibration":
                 return "Calibration shutdown needs verification. " + action
+            if pending.get("operation") in ("line_scan", "grid_scan"):
+                notice = "Scan shutdown needs verification. " + action
+                sid = pending.get("session_id")
+                if isinstance(sid, str) and re.fullmatch(r"raman_\d{8}_\d{6}_[a-f0-9]{8}", sid):
+                    try:
+                        old = json.loads((self.data / sid / "incomplete.json").read_bytes())
+                        timing = off_summary(old.get("laser_steps") or [])
+                        if timing:
+                            point = f" Point {pending['point']}." if "point" in pending else ""
+                            return f"{notice}{point} {timing}"
+                    except (OSError, ValueError, TypeError, AttributeError):
+                        pass
+                return notice
             sid = pending["session_id"]
             if re.fullmatch(r"raman_\d{8}_\d{6}_[a-f0-9]{8}", sid):
                 path = self.manual_marker.parent / sid / "incomplete.json"
@@ -582,7 +615,7 @@ class Controller:
     def laser_off(self, reason="Laser OFF button"):
         """Idempotent OFF request, including while the SDK is opening."""
         with self.lock:
-            if self.focus_light is not None:
+            if self.focus_light is not None or self.linked_scan is not None:
                 return self.stop()
             if self.active and self.state["state"] in MANUAL_LASER:
                 self.cancel.set()
@@ -626,6 +659,15 @@ class Controller:
             if software_limits(self.usb["axes"]):
                 raise RuntimeError("Check controller limit flags and stage settings before scanning.")
             plan.validate()
+            if isinstance(plan, ScanPlan):
+                if plan.manual:
+                    return plan.review(self.usb["axes"])
+                if self.focus_plane != plan.reference:
+                    raise RuntimeError("The linked Auto Focus is no longer current.")
+                if plan.reference.calibration_id and (not self.profile
+                        or plan.reference.calibration_id != self.calibration_id):
+                    raise RuntimeError("The linked calibration is no longer current.")
+                return plan.review(self.usb["axes"])
             zero = isinstance(plan, ZeroPlan)
             reviewed = home_snapshot(self.usb["axes"], from_zero=zero)
             if zero:
@@ -645,6 +687,8 @@ class Controller:
         with self.lock:
             if isinstance(plan, ZeroPlan) and focus_settings != (plan.preset, plan.integration_ms):
                 raise RuntimeError("Review the continuous preset and integration for Auto Focus at the station.")
+            if isinstance(plan, ScanPlan) and focus_settings != plan.continuous_settings:
+                raise RuntimeError("Review scan power, integration and continuous XY exposure at the station.")
             if self.review_home(plan) != reviewed:
                 raise RuntimeError("Home settings or position changed. Review the plan again.")
             code = "R-" + secrets.token_hex(5).upper()
@@ -664,26 +708,72 @@ class Controller:
             self.last_probe = 0
             return self._scan(plan,reviewed,completion=completion)
 
+    def review_silicon_focus(self, sid):
+        """Move the completed focus into calibration review until Apply."""
+        with self.lock:
+            self._idle()
+            plane = self.focus_plane
+            if (not plane or plane.session_id != sid or plane.calibration_id
+                    or self.state["state"] != "SAVED_LOCAL" or self.state["session_id"] != sid):
+                raise RuntimeError("Calibration requires this run's completed Auto Focus.")
+            self._save_silicon_repeat(plane)
+            self.focus_plane = None
+            self.reference_plane = plane
+
+    def _save_silicon_repeat(self, plane):
+        """Use only this verified search's final repeat and its original dark."""
+        frame = self.frame
+        if (self.manual_marker.exists() or self.laser_fault or not frame
+                or frame.get("session_id") != plane.session_id or frame.get("phase") != "point"
+                or frame.get("simulated") is not False or not frame.get("confirmation", {}).get("confirmed")
+                or frame["position_mm"]["Z"] != plane.confirmed_z_mm
+                or frame.get("dark_counts") is None or not current_reference(frame)):
+            raise RuntimeError("A current, confirmed silicon repeat and matching dark are required.")
+        sensor = self.usb["sensor"]
+        if (sensor["model"], sensor["serial"]) != ID:
+            raise RuntimeError("The silicon reference instrument changed.")
+        # Leave the measured counts and the acquisition on disk unchanged.
+        self.reference_frame = dict(frame, phase="reference", reference_kind="silicon_focus",
+                                    instrument=dict(model=sensor["model"], serial=sensor["serial"]))
+        self.display_kind = "Silicon reference"
+        self.report(frame=self.reference_frame, state="REFERENCE_SAVED",
+                    message=f"Silicon repeat at Z {plane.confirmed_z_mm:.5f} mm. SDK OFF. "
+                            "Review the silicon peak and Apply to continue.")
+
     def _scan(self, plan, reviewed, *, completion=None):
         self._idle()
         sid = session_id()
         folder = self.data/sid
         self.frame, self.history = None,[]
         self.display_kind = "Acquisition"
+        linked = isinstance(plan, ScanPlan)
+        if linked:
+            self.display_kind = f"{plan.label} · {plan.settings_label}"
         profile = copy.deepcopy(self.profile)
         light = None
-        if isinstance(plan, ZeroPlan):
-            def ui_alive():
-                return not self.closing and time.monotonic() - self.last_ui_tick < .8
+        def ui_alive():
+            return not self.closing and time.monotonic() - self.last_ui_tick < .8
+        def scan_checkpoint():
+            if not ui_alive():
+                self.cancel.set()
+                raise InterruptedError("Scan stopped. Keep the controller visible and responsive.")
+        if linked:
+            if self.manual_marker.exists() or not ui_alive():
+                raise RuntimeError("Check shutdown and keep the scan window visible.")
+        elif isinstance(plan, ZeroPlan):
             if self.manual_marker.exists() or not ui_alive():
                 raise RuntimeError("Check shutdown and keep the Auto Focus window visible.")
-            light = FocusLight(folder, plan, self.cancel, ui_alive, self.report)
             self.display_kind = "Auto Focus · " + plan.settings_label
+        if linked or isinstance(plan, ZeroPlan):
+            light = FocusLight(folder, plan, self.cancel, ui_alive, self.report)
+        if linked:
+            self.linked_scan = plan
         self.focus_light = light
         def run():
             try:
                 result = acquire(folder, plan, False, self.cancel, self.report,
                         checkpoint=self._checkpoint if light is None else None,
+                        **({"scan_guard": scan_checkpoint} if linked else {}),
                         reviewed_home=reviewed, profile=profile, on_return=self._publish_positions,
                         light=light)
             except Exception as exc:
@@ -707,16 +797,24 @@ class Controller:
             finally:
                 with self.lock:
                     self.focus_light = None
+                    self.linked_scan = None
             with self.lock:
                 if self.cancel.is_set():
                     self.report(state="STOPPED",message="Data saved. No upload submitted.")
                     return
+                if isinstance(plan, ZeroPlan) and completion is not None:
+                    self.focus_plane = FocusPlane.completed(sid, plan, result)
                 self.report(state="SAVED_LOCAL",destination="",message=f"Saved locally · {folder}",
-                            confirmed_z_mm=(result or {}).get("confirmed_z_mm"))
-        prefix = f"Auto Focus · {plan.settings_label} · " if light is not None else ""
-        return self._queue("SCANNING", prefix + "Checking laser OFF and stage feedback before Z Home.",
+                            manual_z_mm=plan.sample_z if linked and plan.manual else None,
+                            confirmed_z_mm=(None if linked and plan.manual else
+                                            plan.sample_z if linked
+                                            else (result or {}).get("confirmed_z_mm")))
+        prefix = f"Auto Focus · {plan.settings_label} · " if isinstance(plan, ZeroPlan) else ""
+        message = (f"{plan.label} · {plan.settings_label} · Checking laser OFF and stage before scanning."
+                   if isinstance(plan, ScanPlan) else prefix + "Checking laser OFF and stage feedback before Z Home.")
+        return self._queue("SCANNING", message,
             run, session_id=sid, point=0,total=plan.nx*plan.ny,simulated=False,
-            task_id="",destination="",completion=completion,confirmed_z_mm=None)
+            task_id="",destination="",completion=completion,confirmed_z_mm=None,manual_z_mm=None)
 
     def _upload(self, folder, *, campaign=False):
         result = transfer.upload(folder,progress=lambda text:self.report(message=text),

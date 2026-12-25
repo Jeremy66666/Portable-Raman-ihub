@@ -117,6 +117,106 @@ class TransferTests(unittest.TestCase):
     def upload(self):
         return t.upload(self.folder, timeout=0)
 
+    def write_scan(self, *, grid=False, continuous=True):
+        for path in self.folder.glob("focus_*.json"):
+            path.unlink()
+        op, axis, n = ("grid_scan", "XY", 100) if grid else ("line_scan", "Y", 10)
+        ref = (dict(session_id=SESSION[:-1]+"f", confirmed_z_mm=2., maximum=3.)
+               if grid else dict(manual_z_mm=2.))
+        plan = dict(operation=op, axis=axis, power="LOW", integration_ms=100, reference=ref,
+                    origin={"Z": 2.}, limits={"Z": [1.99, 2.01]})
+        self.marker.update(scan_type=op, point_count=n, focus_count=0, laser="LOW", plan=plan)
+        frame = dict(session_id=SESSION, simulated=False, integration_ms=100, counts=[30]*2048)
+        (self.folder / "dark.json").write_text(json.dumps(dict(frame, laser="OFF")))
+        for index in range(1, n+1):
+            point = dict(frame, phase="point", xy_index=index, scan_axis=axis, power="LOW")
+            if grid:
+                point.update(focus_session_id=ref["session_id"])
+            else:
+                point.update(manual_z_mm=2.)
+            if continuous:
+                point.update(illumination="continuous_low", stream_frame=index, acquired_frames=1, saved_frame=1)
+            else:
+                point.update(acquired_frames=2, saved_frame=2, laser_steps=[])
+            (self.folder / f"point_{index:04d}.json").write_text(json.dumps(point))
+        if continuous:
+            events = ["Manual laser 1", "getLDPowerEnable=0", "Preset accepted 1", "getLDPower=1",
+                      "ON command accepted", "Preset reapplied after ON 1", "getLDPower=1",
+                      "getLDPowerEnable=1", "Manual control active", "Auto Focus final frame acquired",
+                      "OFF command accepted", "OFF command accepted", "Auto Focus first OFF query",
+                      "getLDPowerEnable=0", "getLDPowerEnable=0", f"Detector frames completed {n}",
+                      "getLDPowerEnable=0", "Auto Focus OFF recheck", "getLDPowerEnable=0"]
+            light = dict(session_id=SESSION, operation=op, mode="continuous_low", frames=n,
+                         frame_limit=n, power="LOW", integration_ms=100, off_verified=True,
+                         stop_at_final_frame=True, laser_steps=[f"{i*50} ms {s}" for i, s in enumerate(events)])
+            self.marker["illumination"] = light
+            (self.folder / "illumination.json").write_text(json.dumps(light))
+        self.write_marker()
+
+    def test_continuous_line_upload_includes_interval_and_one_frame_per_point(self):
+        self.write_scan()
+        self.assertEqual("SUCCEEDED", self.upload()["status"])
+        names = {item["destination_path"].rsplit("/", 1)[-1] for item in self.fake.posts[0]["DATA"]}
+        self.assertEqual(names, {"completion.json", "illumination.json", "dark.json", "spectra.csv"}
+                         | {f"point_{i:04d}.json" for i in range(1, 11)})
+
+    def test_continuous_grid_rejects_crossed_or_duplicate_frames(self):
+        self.write_scan(grid=True)
+        self.assertEqual(len(t._files(self.folder)), 104)
+        path = self.folder / "point_0002.json"
+        original = json.loads(path.read_bytes())
+        for changes in (dict(stream_frame=1), dict(xy_index=3), dict(saved_frame=2), dict(acquired_frames=2),
+                        dict(focus_session_id=SESSION), dict(illumination="continuous_high"), dict(counts=[]),
+                        dict(saved_frame=True), dict(laser_steps=[]), dict(scan_axis="Y")):
+            with self.subTest(**changes), self.assertRaises(t.TransferError):
+                path.write_text(json.dumps(dict(original, **changes)))
+                self.upload()
+        t._client.assert_not_called()
+
+    def test_continuous_scan_requires_matching_dark_and_fixed_z(self):
+        self.write_scan()
+        for name, changes in (("point_0002.json", dict(manual_z_mm=0.)),
+                              ("dark.json", dict(integration_ms=500)),
+                              ("dark.json", dict(source_session_id=SESSION))):
+            path = self.folder / name
+            original = path.read_bytes()
+            with self.subTest(**changes), self.assertRaises(t.TransferError):
+                path.write_text(json.dumps(dict(json.loads(original), **changes)))
+                self.upload()
+            path.write_bytes(original)
+        t._client.assert_not_called()
+
+    def test_continuous_scan_requires_matching_verified_shutdown(self):
+        self.write_scan()
+        path = self.folder / "illumination.json"
+        original = self.marker["illumination"]
+        early = original["laser_steps"].copy()
+        early[12] = "560 ms Auto Focus first OFF query"
+        for changes in (dict(stop_at_final_frame=False), dict(off_verified=False), dict(frames=9),
+                        dict(operation="grid_scan"), dict(laser_steps=early)):
+            with self.subTest(**changes), self.assertRaises(t.TransferError):
+                light = dict(original, **changes)
+                self.write_marker(illumination=light)
+                path.write_text(json.dumps(light))
+                self.upload()
+        self.write_marker()
+        path.write_text("{}")
+        with self.assertRaises(t.TransferError):
+            self.upload()
+        path.unlink()
+        with self.assertRaises(t.TransferError):
+            self.upload()
+        del self.marker["illumination"]
+        self.write_marker()
+        with self.assertRaises(t.TransferError):
+            self.upload()
+        t._client.assert_not_called()
+
+    def test_historical_two_frame_scan_still_uploads_without_interval(self):
+        self.write_scan(continuous=False)
+        self.assertEqual("SUCCEEDED", self.upload()["status"])
+        self.assertEqual(len(self.fake.posts[0]["DATA"]), 13)
+
     def test_read_only_preflight(self):
         self.assertTrue(t.check()["ok"])
         t._client.assert_not_called()

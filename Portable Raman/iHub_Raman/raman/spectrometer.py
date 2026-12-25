@@ -25,6 +25,7 @@ Add-Type -Path $env:RAMAN_BRIDGE_PATH -ReferencedAssemblies $dll,System.dll,Syst
 """
 _SOURCE = Path(__file__).resolve().with_name("HamamatsuManual.cs")
 _UNKNOWN = "Laser OFF is unconfirmed. Check the laser and interlocks immediately under the lab procedure."
+FIRST_OFF_QUERY_MS = 80
 
 
 def validate_integration(ms):
@@ -76,6 +77,64 @@ def clean_manual_off(steps, power, *, final_focus=False):
     return (len(reads) >= 2 and all(e == "getLDPowerEnable=0" for e in reads)
             and (power is Power.LOW or
                  ("getLDPower=1" in tail and tail[-1] == "LOW restored while disabled")))
+
+
+def off_history(steps):
+    """Summarize evidence for the operator. Never use this to unlock a session."""
+    commands = []
+    for line in steps:
+        if not isinstance(line, str):
+            continue
+        ms, _, event = line.partition(" ms ")
+        if not ms.isdecimal():
+            continue
+        if event == "OFF command accepted":
+            commands.append(dict(at_ms=int(ms), readings=[]))
+        elif commands and event in ("Auto Focus first OFF query", "Scan first OFF query"):
+            commands[-1]["first_query_ms"] = int(ms) - commands[0]["at_ms"]
+        elif commands and event.startswith("getLDPowerEnable="):
+            last = commands[-1]
+            last["readings"].append(dict(delay_ms=int(ms)-last["at_ms"], value=event.split("=")[-1]))
+    return commands
+
+
+def first_query_timing(commands):
+    """Report both the query and its reply relative to the initial OFF ACK."""
+    if len(commands) < 2 or "first_query_ms" not in commands[1]:
+        return {}
+    offset = commands[1]["at_ms"] - commands[0]["at_ms"]
+    timing = dict(second_off_ack_ms=offset, first_off_query_ms=commands[1]["first_query_ms"])
+    reads = commands[1]["readings"]
+    if reads:
+        timing["first_off_reply_ms"] = offset + reads[0]["delay_ms"]
+    return timing
+
+
+def low_reset_events(power):
+    if power is Power.LOW:
+        return []
+    return ["getLDPowerEnable=0", "getLDPower=1", "getLDPowerEnable=0", "LOW restored while disabled"]
+
+
+def clean_scan_off(steps, power):
+    """Validate the planned pair of OFF commands, not a resend after an ON reply."""
+    off, disabled = "OFF command accepted", "getLDPowerEnable=0"
+    events = [line.partition(" ms ")[2] for line in steps]
+    if (events.count("ON command accepted") != 1 or events.count(off) != 2
+            or any(e.startswith("ERROR") for e in events)):
+        return False
+    first = events.index(off)
+    expected = [off, off, "Scan first OFF query", disabled, disabled,
+                "Scan buffer released", disabled, "Scan OFF recheck", disabled]
+    if (not first or events[first-1] != "Scan captureStop succeeded"
+            or events[first:] != expected + low_reset_events(power)):
+        return False
+    # A slow USB reply does not prove that the query started late enough.
+    stamps = [line.partition(" ms ")[0] for line in steps[first:]]
+    if not all(t.isdecimal() for t in stamps):
+        return False
+    times = list(map(int, stamps))
+    return times == sorted(times) and times[2] - times[0] >= FIRST_OFF_QUERY_MS
 
 
 class _StoppedWithLaserOff(RuntimeError):
@@ -168,13 +227,14 @@ class _Bridge:
 
     def request(self, command, cancel, *, timeout=15):
         self.steps = []
+        self.last_stage = command.split()[0].decode("ascii") + " awaiting SDK response"
         if cancel():
             raise InterruptedError("Acquisition stopped.")
         self._proc.stdin.write(command)
         self._proc.stdin.flush()
         return self.receive(cancel, timeout=timeout)
 
-    def stream(self, power, cancel, guard, enabled, frames, info):
+    def stream(self, power, cancel, guard, enabled, frames, info, *, scan_command=None):
         """Keep the same child and USB handle until the final OFF report.
 
         Closing stdin is the stop signal, even during SDK startup. Continue
@@ -183,17 +243,25 @@ class _Bridge:
         self.steps = []
         guard()
         if cancel():
-            raise InterruptedError("Stopped before manual enable.")
+            raise InterruptedError("Stopped before detector session.")
         final_index = getattr(frames, "focus_final_index", None)
         terminal_received = False
         dark = power is None
-        if final_index is not None:
+        scan = scan_command is not None
+        if scan:
+            # Legacy per-position refocus takes a single stationary LOW frame.
+            command = "LOW"
+            final_index = 1
+            deadline = time.monotonic() + 15
+        elif final_index is not None:
             plan = frames.plan.validate()
             if (type(final_index) is not int or final_index != plan.exposure_count
                     or power is not plan.preset or info["exposure_us"] != plan.integration_ms * 1000
                     or info["cycle_us"] != (plan.integration_ms + 100) * 1000):
-                raise RuntimeError("Auto Focus preset, timing or frame budget changed.")
-            command = f"FOCUS_{power.name} {plan.integration_ms} {final_index}"
+                raise RuntimeError("Continuous preset, timing or frame budget changed.")
+            operation = getattr(plan, "operation", None)
+            prefix = "XY" if operation in ("line_scan", "grid_scan") else "FOCUS"
+            command = f"{prefix}_{power.name} {plan.integration_ms} {final_index}"
         else:
             command = "PREVIEW_DARK" if dark else "MANUAL_" + Power.require(power).name
         self._proc.stdin.write((command + "\n").encode("ascii"))
@@ -210,7 +278,7 @@ class _Bridge:
             self.stop()
             if failure is None:
                 failure = exc
-                if not dark:
+                if not dark and not scan:
                     frames.note_stop("supervision", exc)
 
         def supervise():
@@ -240,10 +308,10 @@ class _Bridge:
                     return
                 reply = b"KEEP\n"
                 if pending is None:
-                    pending = frames.request()
+                    pending = 1 if scan else frames.request()
                     if pending is not None:
                         if final_index is not None and (type(pending) is not int or not 1 <= pending <= final_index):
-                            raise RuntimeError("Invalid Auto Focus frame number.")
+                            raise RuntimeError("Invalid detector frame number.")
                         reply = b"FRAME_LAST\n" if pending == final_index else b"FRAME\n"
                 if cancel():
                     self.stop()
@@ -256,8 +324,26 @@ class _Bridge:
                 fail(exc)
 
         while True:
-            message = self.receive(timeout=2.5, supervise=supervise, manual_stop=cancel)
-            if final_index is not None and ("focus_frame" in message or message.get("manual_on") is True):
+            timeout = min(2.5, deadline - time.monotonic()) if scan else 2.5
+            message = self.receive(timeout=timeout, supervise=supervise, manual_stop=cancel)
+            if scan:
+                if "focus_frame" in message:
+                    raise RuntimeError("Unexpected Auto Focus response during scan.")
+                if message.get("manual_on") is not True:
+                    # The final frame is sent only after the driver has verified
+                    # shutdown. Keep stdin open for the independent OFF check.
+                    if (not acknowledged or pending != final_index or failure is not None
+                            or message.get("laser_off") is not True):
+                        raise RuntimeError("Incomplete stationary stream.")
+                    if cancel():
+                        raise InterruptedError("Acquisition stopped.")
+                    return message
+                if (type(message.get("scan_frames")) is not int or message["scan_frames"] != final_index
+                        or type(message.get("focus_limit")) is not int or message["focus_limit"] != 0
+                        or type(message.get("integration_ms")) is not int
+                        or message.get("integration_ms") != info["exposure_us"] // 1000):
+                    raise RuntimeError("Scan stream timing or frame budget mismatch.")
+            elif final_index is not None and ("focus_frame" in message or message.get("manual_on") is True):
                 if (type(message.get("focus_limit")) is not int or message["focus_limit"] != final_index
                         or type(message.get("integration_ms")) is not int
                         or message["integration_ms"] != plan.integration_ms):
@@ -416,6 +502,13 @@ class Spectrometer:
         command = ("SHOT_" if spectrum else "CHECK_") + power.name + "\n"
         return self._request(command.encode("ascii"), power)
 
+    def link_dark(self, integration_ms):
+        """Bind a matched focus dark to a new, disabled scan handle."""
+        ms = validate_integration(integration_ms)
+        if self.info.get("exposure_us") != ms * 1000 or self.info.get("cycle_us") != (ms + 100) * 1000:
+            raise RuntimeError("Focus dark timing differs from scan timing.")
+        self._request(f"LINK_DARK {ms}\n".encode("ascii"))
+
     def preview_dark(self, guard, frames):
         """Exercise detector readout without sending any laser setter."""
         return self._request(None, manual=(guard, lambda: None, frames, self.info))
@@ -429,10 +522,12 @@ class Spectrometer:
         if self._bridge is None:
             raise RuntimeError("The Hamamatsu spectrometer is not connected.")
         bridge = self._bridge
+        scan = command == b"LOW\n"
         try:
-            if command == b"DARK\n":
-                # Only standalone dark frames block here. Live acquisition
-                # keeps its independent short heartbeat even at 10 seconds.
+            if scan:
+                message = bridge.stream(power, self.cancel, lambda: None, lambda: None,
+                                        None, self.info, scan_command=command)
+            elif command == b"DARK\n":
                 extra = max(0, self.info.get("exposure_us", 100000) - 100000) / 1000000
                 message = bridge.request(command, self.cancel, timeout=15 + extra)
             elif manual is None:
@@ -451,6 +546,10 @@ class Spectrometer:
                 return
             if command == b"VERIFY_OFF\n":
                 return
+            if command is not None and command.startswith(b"LINK_DARK "):
+                if message.get("linked_dark_us") != self.info["exposure_us"]:
+                    raise _StoppedWithLaserOff("Focus dark binding failed. Final SDK readback OFF.")
+                return
             if power is not None:
                 if (message.get("enable_readback") is not True or not bridge.steps
                         or type(message.get("power_code")) is not int
@@ -458,6 +557,16 @@ class Spectrometer:
                     raise _StoppedWithLaserOff("Power readback mismatch. Final SDK readback OFF.")
                 if manual is not None or command.startswith(b"CHECK_"):
                     return
+            if scan:
+                if any(type(message.get(key)) is not int or message[key] != self.info[key]
+                       for key in ("exposure_us", "cycle_us")):
+                    raise _StoppedWithLaserOff("Scan timing mismatch. Final SDK readback OFF.")
+                if not clean_scan_off(bridge.steps, power):
+                    raise RuntimeError("Scan point OFF or return to Low was not verified.")
+                expected = 1
+                if any(type(message.get(k)) is not int or message[k] != expected
+                       for k in ("acquired_frames", "saved_frame")):
+                    raise _StoppedWithLaserOff(f"Expected scan frame {expected} of {expected}. Final SDK readback OFF.")
             pixels = message.get("frame")
             if (not isinstance(pixels, list) or len(pixels) != 2048 or
                     any(type(p) is not int or not 0 <= p <= self.info["saturation"]
@@ -484,7 +593,7 @@ class Spectrometer:
         """Explicit dark=True for a dark frame or dark=False for one LOW shot."""
         if type(dark) is not bool:
             raise ValueError("dark must be a boolean")
-        return self._request(b"DARK\n" if dark else b"LOW\n")
+        return self._request(b"DARK\n") if dark else self._request(b"LOW\n", Power.LOW)
 
     def __exit__(self, exc_type, exc_value, traceback):
         if self._bridge is not None:

@@ -1,5 +1,9 @@
 # Portable Raman Docker services
 
+For one silicon sample, connect `auto_focus` → `calibration` → `line_scan` or `grid_scan` → `globus_transfer` in one task group. Calibration receives the confirmed focus session and passes its ID and the applied calibration ID to the scan. Only the scan folder transfers. For separate samples, keep Calibration before Auto Focus. Direct Auto Focus scans, transfers and model connections still work. The orchestrator binds IDs for each run without rewriting saved projects.
+
+The dedicated orchestrator can also connect a successful Auto Focus or Globus Transfer output to one or more **Machine Learning** nodes in the same task group. Each directly connected model uses the same upstream session ID. For standalone inference enter the completed folder name in `session_id`. No model opens a controller, starts an acquisition or initiates an upload.
+
 Use the installed folder `D:\Portable Raman\Portable_Raman_Docker`. Start Docker Desktop and the existing local iHub platform first. Run **Start_Services.cmd** to start or check only the Portable Raman broker, orchestrator and project UI. The command uses the cached images, waits for all three health checks and keeps running containers in place. The dedicated services restart with Docker unless explicitly stopped.
 
 | Component | Endpoint | Purpose |

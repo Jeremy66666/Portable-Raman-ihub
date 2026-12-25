@@ -141,6 +141,35 @@ def _regular(path):
     return info.st_size, info.st_mtime_ns, info.st_ino
 
 
+def _scan_light(session, data):
+    """Validate the whole XY interval once, including the separate OFF record."""
+    from .focus_light import verified_interval
+    from .spectrometer import Power
+
+    path = session / "illumination.json"
+    _require("illumination" in data and os.path.lexists(path), "Missing scan illumination record.")
+    _regular(path)
+    plan, light = data["plan"], data["illumination"]
+    _require(isinstance(light, dict) and light == json.loads(path.read_bytes()),
+             "The scan and illumination records differ.")
+    count = data["point_count"]
+    power = Power.__members__.get(plan["power"])
+    steps = light.get("laser_steps")
+    _require(power is not None and light.get("power") == data.get("laser") == power.name
+             and plan.get("axis") in (("XY",) if data["scan_type"] == "grid_scan" else ("X", "Y"))
+             and light.get("mode") == "continuous_" + power.name.lower()
+             and type(plan["integration_ms"]) is int and 100 <= plan["integration_ms"] <= 10000
+             and light.get("integration_ms") == plan["integration_ms"]
+             and light.get("session_id") == session.name and light.get("operation") == data["scan_type"]
+             and all(type(light.get(k)) is int and light[k] == count for k in ("frames", "frame_limit"))
+             and light.get("off_verified") is True and light.get("stop_at_final_frame") is True
+             and not light.get("stream_error") and not light.get("stop_trigger")
+             and isinstance(steps, list) and all(isinstance(step, str) for step in steps)
+             and any(step.endswith(" ms Auto Focus final frame acquired") for step in steps)
+             and verified_interval(steps, power, count, live=True),
+             "The scan interval or final laser shutdown could not be verified.")
+
+
 def _measurement(session):
     """Read the completion marker without loading spectra on the desktop thread."""
     _require(SESSION_ID.fullmatch(session.name) and session.is_dir() and not _link(session)
@@ -159,6 +188,30 @@ def _measurement(session):
         return "Single Scan", marker, first, data
     _require(data.get("status") == "COMPLETED" and data.get("simulated") is False
              and data.get("session_id") == session.name, "Only completed instrument scans can be uploaded.")
+    if "scan_type" in data:
+        kind, points = {"line_scan": ("Line Scan", 10), "grid_scan": ("Grid Scan", 100)}.get(
+            data["scan_type"], (None, None))
+        plan = data["plan"]
+        ref = plan["reference"]
+        if "manual_z_mm" in ref:
+            if set(ref) == {"manual_z_mm"}:
+                _require(ref["manual_z_mm"] == plan["origin"]["Z"]
+                         and plan["limits"]["Z"][0] <= ref["manual_z_mm"] <= plan["limits"]["Z"][1],
+                         "Invalid fixed-Z scan record.")
+            else:
+                # Older manual line runs retracted between samples.
+                _require(kind == "Line Scan" and set(ref) == {"manual_z_mm", "maximum", "clearance"}
+                         and 0 < ref["clearance"] < ref["manual_z_mm"] < ref["maximum"],
+                         "Invalid manual line record.")
+        else:
+            _require(SESSION_ID.fullmatch(ref["session_id"]) and ref["session_id"] != session.name
+                     and 0 < ref["confirmed_z_mm"] <= ref["maximum"], "Invalid linked scan record.")
+        _require(kind and "zero_search" not in data and plan["operation"] == data["scan_type"]
+                 and data.get("point_count") == points and data.get("focus_count") == 0,
+                 "Invalid linked scan record.")
+        if "illumination" in data or os.path.lexists(session / "illumination.json"):
+            _scan_light(session, data)
+        return kind, marker, first, data
     return "Auto Focus" if "zero_search" in data else "Scan", marker, first, data
 
 
@@ -198,6 +251,44 @@ def _unconfirmed_files(session):
     return files
 
 
+def _check_scan_frames(session, data):
+    """Read spectra only during upload, never while populating the session picker."""
+    plan = data["plan"]
+    light = data.get("illumination")
+    ref = plan["reference"]
+
+    def valid_frame(frame):
+        counts = frame.get("counts")
+        return (frame.get("session_id") == session.name and frame.get("simulated") is False
+                and frame.get("integration_ms") == plan["integration_ms"]
+                and isinstance(counts, list) and len(counts) == 2048
+                and all(type(v) is int and 0 <= v <= 65535 for v in counts))
+
+    if light:
+        dark = json.loads((session / "dark.json").read_bytes())
+        _require(isinstance(dark, dict) and valid_frame(dark) and dark.get("laser") == "OFF"
+                 and ("source_session_id" not in dark or dark["source_session_id"] == ref.get("session_id")),
+                 "Invalid scan dark reference.")
+    for index in range(1, data["point_count"] + 1):
+        point = json.loads((session / f"point_{index:04d}.json").read_bytes())
+        _require(isinstance(point, dict), f"Invalid scan record at point {index}.")
+        if not light:
+            # Old scans stored individual shots. Never downgrade a stream with missing evidence.
+            _require("stream_frame" not in point and "illumination" not in point,
+                     "Missing continuous scan record.")
+            continue
+        if "manual_z_mm" in ref:
+            source = point.get("manual_z_mm") == ref["manual_z_mm"] and "focus_session_id" not in point
+        else:
+            source = point.get("focus_session_id") == ref["session_id"] and "manual_z_mm" not in point
+        indices = dict(stream_frame=index, xy_index=index, acquired_frames=1, saved_frame=1)
+        _require(source and valid_frame(point) and point.get("phase") == "point" and "laser_steps" not in point
+                 and point.get("power") == plan["power"] and point.get("scan_axis") == plan["axis"]
+                 and point.get("illumination") == light["mode"]
+                 and all(type(point.get(k)) is int and point[k] == v for k, v in indices.items()),
+                 f"Invalid continuous scan measurement at point {index}.")
+
+
 def _files(session):
     kind, marker, first, data = _measurement(session)
     if kind == "Single Scan":
@@ -222,17 +313,22 @@ def _files(session):
         # Keep shutdown evidence, the receipt and any unrelated files on this PC.
         return files
     names = ["completion.json", "dark.json", "spectra.csv"]
+    if "scan_type" in data and "illumination" in data:
+        names.append("illumination.json")
     if "zero_search" in data:
         names.append("z_search.csv")
         names.extend(name for name in ("home_z.json", "illumination.json")
                      if os.path.lexists(session / name))
     for kind in ("point", "focus"):
         count = data.get(kind + "_count")
-        _require(type(count) is int and count > 0 and
+        minimum = 0 if kind == "focus" and "scan_type" in data else 1
+        _require(type(count) is int and count >= minimum and
                  sum(1 for _ in session.glob(kind + "_*.json")) == count,
                  f"The number of {kind} files differs from the count in completion.json.")
         names.extend(f"{kind}_{index:04d}.json" for index in range(1, count + 1))
     files = {session / name: _regular(session / name) for name in names}
+    if "scan_type" in data:
+        _check_scan_frames(session, data)
     _require(first == files[marker], "The completion record changed during verification.")
     return files
 

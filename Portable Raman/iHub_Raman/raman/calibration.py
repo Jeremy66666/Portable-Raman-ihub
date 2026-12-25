@@ -61,8 +61,12 @@ def _reference_peak(signal):
     h = [v-left-slope*(_BASE[i]-_BASE[window[2]]) for i, v in zip(window, y)]
     j = y.index(max(y))
     height = h[j]
-    if height < _MIN_SNR*noise or height < .1*max(abs(left), abs(right)):
-        raise ValueError("Silicon peak is too weak above the local background.")
+    min_height = .1*max(abs(left), abs(right))
+    if height < _MIN_SNR*noise or height < min_height:
+        detail = f"SNR {height/noise:.2f} (minimum {_MIN_SNR:g})."
+        if height < min_height:
+            detail += f" Peak height {height:.1f} counts (minimum {min_height:.1f} above background)."
+        raise ValueError(f"Silicon peak is too weak above the local background. {detail}")
     if j < 5 or j >= len(y)-5:
         raise ValueError("Peak at the edge of the silicon window.")
     if min(h[j-1], h[j+1]) < .2*height:

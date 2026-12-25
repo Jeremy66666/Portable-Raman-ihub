@@ -13,10 +13,16 @@ from pathlib import Path
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from raman.capabilities import CAPABILITIES
+from raman.capabilities import CAPABILITIES as REGISTERED
 
 
+# The four existing acquisition templates still accept the same two-node seed.
+CAPABILITIES = {name: REGISTERED[name] for name in ("Portable_Raman", "Globus_Transfer")}
 OWNER = {method: name for name, methods in CAPABILITIES.items() for method in methods}
+SCANS = {
+    "line_scan": ("04 Calibration Auto Focus Line Scan and Transfer", "10-point X or Y line"),
+    "grid_scan": ("05 Calibration Auto Focus Grid Scan and Transfer", "10 × 10 grid"),
+}
 OPERATIONS = {
     "open_controller": ("00 Open Raman Controller",
                         "Show the Raman Controller on the instrument PC. This does not open USB devices, "
@@ -50,10 +56,13 @@ def _validate(broker, metadata):
         services.add(row["service_id"])
         schema = row.get("endpoints_schema")
         endpoints = schema.get("endpoints") if isinstance(schema, dict) else None
-        if isinstance(endpoints, dict) and set(endpoints) - methods:
+        if not isinstance(endpoints, dict):
+            raise ValueError(f"{name} is missing endpoint metadata.")
+        if endpoints.keys() - methods:
             raise ValueError(f"{name} has outdated endpoints. Add a fresh node and export again.")
-        for method in methods:
-            if not isinstance(endpoints, dict) or not isinstance(endpoints.get(method), dict):
+        # Older exports support 00–03 only. Never invent a missing endpoint.
+        for method in (methods & OPERATIONS.keys()) | endpoints.keys():
+            if not isinstance(endpoints.get(method), dict):
                 raise ValueError(f"{name} lacks the {method} endpoint. Check the station version.")
     if len(services) != len(CAPABILITIES):
         raise ValueError("Use portable-raman and raman-globus-transfer on the same Raman broker.")
@@ -82,11 +91,9 @@ def site_binding(document):
     return broker, metadata
 
 
-def _campaign(broker, metadata, operation):
-    title, description = OPERATIONS[operation]
-    action, renderer = _id(), _id()
+def _service(metadata, operation):
     service = {
-        "id": action, "hierarchy": "capability", "capability": metadata["name"],
+        "id": _id(), "hierarchy": "capability", "capability": metadata["name"],
         "operation_id": operation, "task_dependencies": [],
         "event_name": None, "input": None, "output": None, "task_objectives": None,
         "ui_position": {"x": 60, "y": 120},
@@ -95,6 +102,13 @@ def _campaign(broker, metadata, operation):
     }
     if operation == "globus_transfer":
         service["manual_input_values"] = {"session_id": ""}
+    return service
+
+
+def _campaign(broker, metadata, operation):
+    title, description = OPERATIONS[operation]
+    service = _service(metadata, operation)
+    action, renderer = service["id"], _id()
     text = {
         "id": renderer, "hierarchy": "renderer", "capability": "Renderer",
         "operation_id": "text-renderer", "task_dependencies": [action],
@@ -120,24 +134,34 @@ def _campaign(broker, metadata, operation):
             "objectives": None, "inputs": [], "outputs": []}
 
 
-def linked_campaign(broker, metadata):
-    """The Raman orchestrator passes the completed session ID along this direct edge."""
+def linked_campaign(broker, metadata, scan=None):
+    """The orchestrator binds fresh IDs along the direct dependency edges."""
     doc = _campaign(broker, metadata["Globus_Transfer"], "globus_transfer")
-    doc.update(name="03 Auto Focus and Transfer",
-               description="Approve Auto Focus on the instrument PC. After local saving, transfer the folder to VT ARC. "
-                           "Text shows the confirmed Z, verified destination and Globus task ID on success.")
+    if scan is None:
+        operations = ["auto_focus"]
+        doc.update(name="03 Auto Focus and Transfer",
+                   description="Approve Auto Focus on the instrument PC. After local saving, transfer the folder to VT ARC. "
+                               "Text shows the confirmed Z, verified destination and Globus task ID on success.")
+    else:
+        operations = ["calibration", "auto_focus", scan]
+        title, shape = SCANS[scan]
+        doc.update(name=title, description="Review silicon calibration, then approve Auto Focus on the sample. "
+                   f"Choose power, integration and spacing for the {shape} scan locally. After the scan is saved, "
+                   "transfer its folder to VT ARC and show the transfer result.")
     group, = doc["task_groups"]
-    transfer, renderer = group["tasks"]
-    focus = _campaign(broker, metadata["Portable_Raman"], "auto_focus")["task_groups"][0]["tasks"][0]
-    group["tasks"].insert(0, focus)
-    transfer["task_dependencies"] = [focus["id"]]
-    transfer["ui_position"]["x"] = 510
-    renderer["ui_position"]["x"] = 960
-    group["ui_edges"].insert(0, {
-        "id": _id(), "source": focus["id"], "target": transfer["id"],
-        "sourceHandle": "output-right", "targetHandle": "input-left",
-        "data": {"horizontalDirection": "right", "isDependencyEdge": True, "data_mapping": []},
-    })
+    tasks = group["tasks"]
+    for op in reversed(operations):
+        previous = _service(metadata["Portable_Raman"], op)
+        target = tasks[0]
+        target["task_dependencies"] = [previous["id"]]
+        tasks.insert(0, previous)
+        group["ui_edges"].insert(0, {
+            "id": _id(), "source": previous["id"], "target": target["id"],
+            "sourceHandle": "output-right", "targetHandle": "input-left",
+            "data": {"horizontalDirection": "right", "isDependencyEdge": True, "data_mapping": []},
+        })
+    for index, task in enumerate(tasks):
+        task["ui_position"]["x"] = 60 + index * (500 if scan else 450)
     return doc
 
 
@@ -145,7 +169,10 @@ def documents(broker, metadata):
     """Return independent Campaign Builder documents without file or network I/O."""
     _validate(broker, metadata)
     singles = [_campaign(broker, metadata[OWNER[operation]], operation) for operation in OPERATIONS]
-    return singles + [linked_campaign(broker, metadata)]
+    endpoints = metadata["Portable_Raman"]["endpoints_schema"]["endpoints"]
+    scans = [linked_campaign(broker, metadata, op) for op in SCANS
+             if "calibration" in endpoints and op in endpoints]
+    return singles + [linked_campaign(broker, metadata)] + scans
 
 
 def write_campaigns(broker, metadata, output_parent):
@@ -178,9 +205,12 @@ def main():
     except (OSError, ValueError, EOFError) as exc:
         print(f"Could not generate campaigns. {exc}", file=sys.stderr)
         return 1
-    print(f"Created {len(OPERATIONS)+1} campaigns in {folder}\n"
+    print(f"Created {len(list(folder.glob('*.icmp')))} campaigns in {folder}\n"
           "Upload the .icmp files to the same project. Run 00 for the controller, 01 for Auto Focus "
           "only, 02 for a saved folder or 03 for Auto Focus with transfer.")
+    for name, shape in SCANS.values():
+        if (folder / (name + ".icmp")).is_file():
+            print(f"Run {name[:2]} for calibration, Auto Focus, a {shape} scan and transfer.")
     return 0
 
 

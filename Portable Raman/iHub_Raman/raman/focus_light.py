@@ -1,4 +1,4 @@
-"""One locally approved, fixed-preset interval for a fixed-XY Z search."""
+"""One locally approved continuous interval for a Z search or fixed-Z XY scan."""
 import json
 import math
 import os
@@ -6,8 +6,10 @@ import re
 import threading
 import time
 
-from .motion import POLL_MS
-from .spectrometer import Power, clean_manual_off
+from .linked_scan import ScanPlan
+from .motion import COUNTS_PER_MM, POLL_MS, POSITION_TOLERANCE
+from .spectrometer import (FIRST_OFF_QUERY_MS, Power, clean_manual_off, first_query_timing,
+                           low_reset_events, off_history)
 from .workflow import focus_trace_row, save, timestamp, write_tables
 
 
@@ -18,18 +20,11 @@ def _enable_events(power):
             f"getLDPower={code}", "getLDPowerEnable=1", "Manual control active"]
 
 
-def _reset_events(power):
-    if power is Power.LOW:
-        return []
-    return ["getLDPowerEnable=0", "getLDPower=1", "getLDPowerEnable=0", "LOW restored while disabled"]
-
-
 _RECHECK = "Auto Focus OFF recheck"
 _FINAL = "Auto Focus final frame acquired"
 _OFF = "OFF command accepted"
 _FIRST = "Auto Focus first OFF query"
 _INTERRUPTED = "Auto Focus OFF wait interrupted"
-_FIRST_QUERY_MS = 80
 
 
 def verified_interval(steps, power, expected_frames=None, *, live=False, cancelled=False):
@@ -58,7 +53,7 @@ def verified_interval(steps, power, expected_frames=None, *, live=False, cancell
     if not live and not paired and events[off+1:off+2] == ["Pending detector read stopped"]:
         prefix = ["Pending detector read stopped"]
     if (events[off+1:released] != prefix + [disabled, disabled]
-            or events[released+1:] != tail + _reset_events(power)
+            or events[released+1:] != tail + low_reset_events(power)
             or (paired and not recheck)
             or (live and _FINAL in events and not cancelled and not paired)):
         return False
@@ -73,9 +68,9 @@ def verified_interval(steps, power, expected_frames=None, *, live=False, cancell
             return False
         # The timestamp immediately before getLDPowerEnable is authoritative.
         # A slow USB reply or a later LOW reset cannot satisfy this check.
-        if paired and not interrupted and times[2] - times[0] < _FIRST_QUERY_MS:
+        if paired and not interrupted and times[2] - times[0] < FIRST_OFF_QUERY_MS:
             return False
-        if not paired and not cancelled and times[-2] - times[0] < _FIRST_QUERY_MS:
+        if not paired and not cancelled and times[-2] - times[0] < FIRST_OFF_QUERY_MS:
             return False
     return events[:9] == _enable_events(power) and off >= 9
 
@@ -83,37 +78,6 @@ def verified_interval(steps, power, expected_frames=None, *, live=False, cancell
 def verified_low_interval(steps, expected_frames=None):
     """Keep the Low-only check for archived records."""
     return verified_interval(steps, Power.LOW, expected_frames)
-
-
-def off_history(steps):
-    """Summarize evidence for the operator. Never use this to unlock a session."""
-    commands = []
-    for line in steps:
-        if not isinstance(line, str):
-            continue
-        ms, _, event = line.partition(" ms ")
-        if not ms.isdecimal():
-            continue
-        if event == _OFF:
-            commands.append(dict(at_ms=int(ms), readings=[]))
-        elif commands and event == _FIRST:
-            commands[-1]["first_query_ms"] = int(ms) - commands[0]["at_ms"]
-        elif commands and event.startswith("getLDPowerEnable="):
-            last = commands[-1]
-            last["readings"].append(dict(delay_ms=int(ms)-last["at_ms"], value=event.split("=")[-1]))
-    return commands
-
-
-def first_query_timing(commands):
-    """Report both the query and its reply relative to the initial OFF ACK."""
-    if len(commands) < 2 or "first_query_ms" not in commands[1]:
-        return {}
-    offset = commands[1]["at_ms"] - commands[0]["at_ms"]
-    timing = dict(second_off_ack_ms=offset, first_off_query_ms=commands[1]["first_query_ms"])
-    reads = commands[1]["readings"]
-    if reads:
-        timing["first_off_reply_ms"] = offset + reads[0]["delay_ms"]
-    return timing
 
 
 def off_summary(steps):
@@ -199,7 +163,7 @@ def retry_readback_only(steps, record):
     timing = ["getLDPowerEnable=0"] * 2 if record.get("integration_ms", 100) != 100 else []
     return (type(frames) is int and frames > 0 and events == _enable_events(power) + [trigger] + failed + [
         "OFF command accepted", "getLDPowerEnable=0", "getLDPowerEnable=0",
-        f"Detector frames completed {frames}", "getLDPowerEnable=0"] + _reset_events(power) + timing)
+        f"Detector frames completed {frames}", "getLDPowerEnable=0"] + low_reset_events(power) + timing)
 
 
 def export_recovered_focus(root, original):
@@ -251,6 +215,9 @@ class FocusLight:
 
     def __init__(self, folder, plan, cancel, ui_alive, report):
         self.folder, self.plan, self.cancel = folder, plan, cancel
+        self.xy = isinstance(plan, ScanPlan)
+        self.label = plan.label if self.xy else "Auto Focus"
+        self.held_counts = {}
         self.ui_alive, self.report = ui_alive, report
         self.marker = folder.parent / "laser_checks" / "manual_pending.json"
         self.end = threading.Event()
@@ -263,7 +230,8 @@ class FocusLight:
         self.acquiring = False
         self.count = 0
         self.focus_final_index = plan.exposure_count
-        self.record = dict(operation="Auto Focus", session_id=folder.name, **plan.preset.metadata,
+        self.record = dict(operation=plan.operation if self.xy else "Auto Focus",
+                           session_id=folder.name, **plan.preset.metadata,
                            mode=plan.illumination_mode, integration_ms=plan.integration_ms, optical_output_verified=False,
                            frame_limit=plan.exposure_count, off_verified=False,
                            watchdog_s=plan.light_timeout_s)
@@ -271,28 +239,54 @@ class FocusLight:
     def stopping(self):
         return self.cancel.is_set() or self.end.is_set()
 
-    def observe(self, rows):
-        # Kinesis already checks limits, backlash, homing and fixed X/Y on every poll.
+    def arrived(self, axis, measured_mm):
+        """Only a completed, commanded move can replace a stationary XY reference."""
+        if not self.xy or axis not in ("X", "Y"):
+            raise RuntimeError("Unexpected XY arrival.")
+        self.held_counts[axis] = round(measured_mm * COUNTS_PER_MM)
+
+    def observe(self, rows, *, active=None, baseline=None, target=None):
+        """Only the commanded axis may move while the stream is open."""
         if self.stopping():
-            raise InterruptedError("Auto Focus stopped.")
+            raise InterruptedError(f"{self.label} stopped.")
         if not self.acquiring and self.enabled.is_set() and time.monotonic() - self.last_reply >= .8:
-            raise RuntimeError("No recent SDK heartbeat. Auto Focus motion stopped.")
-        for axis, row in rows.items():
+            raise RuntimeError(f"No recent SDK heartbeat. {self.label} motion stopped.")
+        if self.xy and active not in (None, "X", "Y"):
+            raise RuntimeError("Only reviewed XY motion is allowed.")
+        for axis in "XYZ":
+            row = rows[axis]
             if (not 0 <= row["age_ms"] < 2 * POLL_MS or row["status_bits"] & 0x2c3
                     or not row["homed"] or not row["enabled"] or row["issues"]
-                    or (axis != "Z" and row["moving"])):
-                raise RuntimeError(f"Auto Focus lost valid {axis} feedback.")
-        if not 0 <= rows["Z"]["counts"] <= self.plan.last_count:
+                    or (axis != (active if self.xy else "Z") and row["moving"])):
+                raise RuntimeError(f"{self.label} lost valid {axis} feedback.")
+            if self.xy:
+                lo, hi = self.plan.limits[axis]
+                count = row["counts"]
+                if not lo <= count / COUNTS_PER_MM <= hi:
+                    raise RuntimeError(f"{axis} outside reviewed scan limits.")
+                if axis != active:
+                    # Keep the original stationary reference between steps so
+                    # slow drift cannot accumulate through repeated snapshots.
+                    reference = self.held_counts.setdefault(axis, count)
+                    if abs(count - reference) > 5:
+                        raise RuntimeError(f"Unexpected {axis} movement during XY scan.")
+                else:
+                    before = baseline[axis]["counts"]
+                    end = round(target * COUNTS_PER_MM)
+                    margin = POSITION_TOLERANCE + abs(baseline[axis]["backlash_counts"])
+                    if not min(before, end) - margin <= count <= max(before, end) + margin:
+                        raise RuntimeError(f"{axis} left the reviewed segment.")
+        if not self.xy and not 0 <= rows["Z"]["counts"] <= self.plan.last_count:
             raise RuntimeError("Z outside the reviewed Auto Focus range.")
         self.last_position = time.monotonic()
 
     def guard(self):
         if self.deadline is not None and time.monotonic() >= self.deadline:
-            raise TimeoutError("Auto Focus illumination watchdog expired.")
+            raise TimeoutError(f"{self.label} illumination watchdog expired.")
         if not self.ui_alive():
-            raise RuntimeError("Auto Focus lost the local control window.")
+            raise RuntimeError(f"{self.label} lost the local control window.")
         if time.monotonic() - self.last_position >= .8:
-            raise RuntimeError("Auto Focus lost fresh stage feedback.")
+            raise RuntimeError(f"{self.label} lost fresh stage feedback.")
 
     # These callbacks run on the stream worker. No motor, UI or disk access here.
     def _enabled(self):
@@ -309,9 +303,9 @@ class FocusLight:
 
     def receive(self, index, pixels, info):
         if index != self.count + 1 or index > self.plan.exposure_count or self.received.is_set():
-            raise RuntimeError("Out-of-sequence Auto Focus frame.")
+            raise RuntimeError(f"Out-of-sequence {self.label} frame.")
         if max(pixels) >= info["saturation"]:
-            raise RuntimeError("Spectrum saturated. Auto Focus stopped.")
+            raise RuntimeError(f"Spectrum saturated. {self.label} stopped.")
         self.last_reply = time.monotonic()
         self.count = index
         self.pixels = pixels
@@ -330,10 +324,10 @@ class FocusLight:
                 expected = None if self.cancel.is_set() else self.count
                 if not self.enabled.is_set() or not verified_interval(
                         sensor.last_steps, self.plan.preset, expected, live=True, cancelled=self.cancel.is_set()):
-                    raise RuntimeError("Incomplete Auto Focus ON/OFF readback or frame count mismatch.")
+                    raise RuntimeError(f"Incomplete {self.label} ON/OFF readback or frame count mismatch.")
                 if expected == self.focus_final_index and not any(
                         s.endswith(" ms " + _FINAL) for s in sensor.last_steps):
-                    raise RuntimeError("Missing final Auto Focus frame stop record.")
+                    raise RuntimeError(f"Missing final {self.label} frame stop record.")
                 self.record["sdk_off_utc"] = timestamp()
         except BaseException as error:
             self.failure = error
@@ -344,22 +338,22 @@ class FocusLight:
         while not event.wait(.06):
             if time.monotonic() >= deadline:
                 self.end.set()
-                raise TimeoutError("Auto Focus detector response timed out.")
+                raise TimeoutError(f"{self.label} detector response timed out.")
             if self.stopping():
-                raise InterruptedError("Auto Focus stopped.")
+                raise InterruptedError(f"{self.label} stopped.")
             poll()
         if self.stopping():
-            raise InterruptedError("Auto Focus stopped.")
+            raise InterruptedError(f"{self.label} stopped.")
         poll()
 
     def capture(self, sensor, device, poll):
         """Request a fresh frame only after the motion worker has confirmed arrival."""
         if self.stopping() or self.count >= self.plan.exposure_count:
-            raise InterruptedError("Auto Focus stopped before capture.")
+            raise InterruptedError(f"{self.label} stopped before capture.")
         if self.worker is None:
             ms = self.plan.integration_ms
             if sensor.info["exposure_us"] != ms * 1000 or sensor.info["cycle_us"] != (ms + 100) * 1000:
-                raise RuntimeError("Unexpected Auto Focus detector timing.")
+                raise RuntimeError(f"Unexpected {self.label} detector timing.")
             sensor.verify_off()
             poll()
             self.guard()
@@ -385,7 +379,7 @@ class FocusLight:
                 owner.close()
                 raise
             self._await(self.enabled, poll, 2.5)
-            self.report(message=f"Auto Focus · SDK ON · Continuous {self.plan.settings_label} · Optical output unverified.")
+            self.report(message=f"{self.label} · SDK ON · Continuous {self.plan.settings_label} · Optical output unverified.")
         self.guard()
         self.pixels = None
         self.received.clear()
@@ -409,7 +403,7 @@ class FocusLight:
                            stop_at_final_frame=final_stop)
         timing = first_query_timing(self.record["off_history"])
         self.record.update(timing)
-        if (final_stop and self.count == self.focus_final_index and self.pixels is not None
+        if (not self.xy and final_stop and self.count == self.focus_final_index and self.pixels is not None
                 and not (self.folder / "point_0001.json").exists()
                 and not (self.folder / "rejected_repeat.json").exists()):
             # Preserve a returned frame even if the shutdown fault interrupted
@@ -419,14 +413,14 @@ class FocusLight:
                  **self.plan.preset.metadata, integration_ms=self.plan.integration_ms))
         if self.failure is not None:
             self.record["stream_error"] = str(self.failure)
-            if (retry_readback_only(sensor.last_steps, self.record)
+            if (not self.xy and retry_readback_only(sensor.last_steps, self.record)
                     and self.marker.read_bytes() == self.original):
                 raise FocusOffReview(f"{OFF_REVIEW} {off_summary(sensor.last_steps)}") from self.failure
         try:
             if self.failure is not None:
-                raise RuntimeError(f"Auto Focus stream stopped. {self.failure}") from self.failure
+                raise RuntimeError(f"{self.label} stream stopped. {self.failure}") from self.failure
             if "sdk_off_utc" not in self.record or self.marker.read_bytes() != self.original:
-                raise RuntimeError("Auto Focus shutdown record incomplete or changed.")
+                raise RuntimeError(f"{self.label} shutdown record incomplete or changed.")
             note = ""
             if timing:
                 reads = self.record["off_history"][1]["readings"]
@@ -440,5 +434,5 @@ class FocusLight:
             save(self.folder / "illumination.json", self.record)
             self.marker.unlink()
         except Exception as exc:
-            raise RuntimeError(f"Auto Focus shutdown needs verification. {exc}") from exc
-        self.report(message=f"Auto Focus · SDK OFF confirmed.{note} Verify shutdown at the instrument.")
+            raise RuntimeError(f"{self.label} shutdown needs verification. {exc}") from exc
+        self.report(message=f"{self.label} · SDK OFF confirmed.{note} Verify shutdown at the instrument.")

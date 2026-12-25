@@ -45,7 +45,7 @@
                         "$ref": "#/components/schemas/TransferResult"
                       }
                     },
-                    "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+                    "description": "Transfer the completed folder and wait for verification, or open the local picker."
                   },
                   "subscribe": {
                     "message": {
@@ -58,7 +58,7 @@
                         "$ref": "#/components/schemas/TransferRequest"
                       }
                     },
-                    "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+                    "description": "Transfer the completed folder and wait for verification, or open the local picker."
                   }
                 }
               },
@@ -138,8 +138,8 @@
                     "properties": {
                       "focus_id": {
                         "default": "",
-                        "description": "Set by the Campaign editor for a direct Auto Focus to Globus Transfer connection. Leave blank.",
-                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "description": "Assigned from the Campaign connection. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32}|unlinked)?$",
                         "title": "Focus Id",
                         "type": "string"
                       },
@@ -331,7 +331,7 @@
                   "$ref": "#/components/schemas/TransferResult"
                 }
               },
-              "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+              "description": "Transfer the completed folder and wait for verification, or open the local picker."
             },
             "subscribe": {
               "message": {
@@ -344,7 +344,7 @@
                   "$ref": "#/components/schemas/TransferRequest"
                 }
               },
-              "description": "Link this Auto Focus or select saved files. Only SUCCEEDED confirms delivery."
+              "description": "Transfer the completed folder and wait for verification, or open the local picker."
             }
           },
           "manual_input_values": {

@@ -2,13 +2,31 @@
 
 This overlay applies to the local PCL build of iHub 0.118.10. It changes the Launcher and the Campaign editor in the browser. The iHub server, the message broker credentials and local instrument approval remain responsible for access control.
 
-The project `00000000-0000-4000-8000-000000000001` shows the dedicated broker's `Portable_Raman` and `Globus_Transfer` capabilities under the two services `portable-raman` and `raman-globus-transfer`. The editor selects the dedicated broker when opening an empty campaign, including an empty draft originally associated with broker 1. A nonempty campaign keeps its saved association. Rebind such a file explicitly if the instrument moves. Other projects keep their existing broker choices and omit the newly dedicated broker. Generic document tools, campaign inputs and renderers stay available.
+The project `00000000-0000-4000-8000-000000000001` presents three services at the same level. Menu labels are local to this project. Existing Campaigns keep their original routing names.
+
+| Services menu | Registered service | Capability | Endpoints |
+| --- | --- | --- | --- |
+| PORTABLE RAMAN | `portable-raman` | `Portable_Raman` | `open_controller`, `calibration`, `auto_focus`, `line_scan`, `grid_scan` |
+| GLOBUS TRANSFER | `raman-globus-transfer` | `Globus_Transfer` | `globus_transfer` |
+| MACHINE LEARNING | `raman-machine-learning` | `Machine_Learning` | `pca_svm`, `cnn`, `transformer` |
+
+The editor selects the dedicated broker when opening an empty campaign, including an empty draft originally associated with broker 1. A nonempty campaign keeps its saved association. Rebind such a file explicitly if the instrument moves. Other projects keep their existing broker choices and omit the dedicated broker. Generic document tools, campaign inputs and renderers stay available.
+
+## Building a scan after Auto Focus
+
+The menu reads the station's registered endpoints dynamically. Refresh the project after updating the Raman station and orchestrator. The existing project overlay supports the new operations without a new UI image or routing change.
+
+For one silicon plane, connect **auto_focus → calibration → line_scan → globus_transfer → Text** in one task group. For a separate silicon reference, use **calibration → auto_focus → line_scan → globus_transfer → Text** as in template 04. Replace **line_scan** with **grid_scan** for a grid. Use direct dependency wires and leave `calibration_id`, `session_id` and `focus_id` empty. Map the last operation's `message` output to Text. The orchestrator links each step to the exact result of its predecessor.
+
+- After Auto Focus, **calibration** uses its repeat spectrum. Keep the same silicon sample in place. With a separate reference, calibrate first and verify the intended sample and travel path before approving Auto Focus. Omit this node to use the controller's current calibration.
+- Choose **line_scan** for 10 points along one axis or **grid_scan** for 10 × 10 points. Enter the spacing in millimeters at the station and review the full travel. Ten positions span nine steps along each scanned axis. Local approval covers continuous illumination during XY moves between points.
+- Connect **Globus Transfer** directly to the scan to upload its completed folder. Omit the transfer node to keep the scan local. A direct wire from Auto Focus to Globus Transfer selects the focus session instead.
 
 ## Choosing where to save a measurement
 
 Run **Auto Focus** alone to save locally. To send this run to VT ARC, draw a wire from the right output of **Auto Focus** to the left input of **Globus Transfer** in the same task group. Leave both `focus_id` fields and `session_id` blank. Connect **Globus Transfer** to **Text** and map `message` to the text input. Check the destination in the local settings before approving a scan.
 
-**Auto Focus** stays active through local review, acquisition, SDK shutdown checks, Z parking and local export. The [Raman orchestrator](../Portable_Raman_Docker/README.md) passes the successful run's session ID to **Globus Transfer** without changing the saved document. After delivery verification, **Text → Preview** shows the confirmed Z, **Globus SUCCEEDED**, the destination and the task ID. An unconnected transfer with blank inputs in the same group sends no files.
+**Auto Focus** stays active through local review, acquisition, SDK shutdown checks and local export at the confirmed focus. The [Raman orchestrator](../Portable_Raman_Docker/README.md) passes the successful run's session ID to **Globus Transfer** without changing the saved document. After delivery verification, **Text → Preview** shows the confirmed Z, **Globus SUCCEEDED**, the destination and the task ID. An unconnected transfer with blank inputs in the same group sends no files.
 
 For an earlier measurement, use **Globus Transfer** independently. Enter its exact `session_id` or leave it blank for the local picker. An open focus window alone never authorizes a transfer.
 
@@ -28,7 +46,7 @@ The example uses broker ID 2. Rebuild with your own dedicated numeric broker ID 
 From the parent directory, use the dedicated broker's numeric iHub ID. For ID 2 the command is
 
 ```powershell
-docker build --pull=false --build-arg BROKER_ID=2 -t pcl-ihub-ui:0.118.10-portable-raman.3 Portable_Raman_UI
+docker build --pull=false --progress=plain --build-arg BROKER_ID=2 -t pcl-ihub-ui:0.118.10-portable-raman.4 Portable_Raman_UI
 ```
 
 Keep the original image `pcl-ihub-ui:0.118.10-menu.2-meep.4892223` locally. The build checks the hashes of 3 original scripts and 8 project route files. It verifies both the Portable and PCL selection rules, tests stale blank and nonempty campaigns, parses all transformed JavaScript, checks the route references, assigns fresh asset URLs and verifies the resulting files. A mismatch stops the build. Review the overlay against the new upstream UI before changing any expected hashes.
@@ -40,7 +58,7 @@ Back up the existing Nginx template. Insert only the marked project location ins
 ## Verify a rollout
 
 1. Start the dedicated UI with `docker compose up -d --wait` here. Leave the original ihub-ui and the PCL image in place. Refresh open browser tabs after deployment.
-2. Open the private project. Check that **Browse capabilities** lists **Portable_Raman** and **Globus_Transfer**. Confirm the broker shown in a new Campaign is **Portable Raman Broker**. Inside a task group, use **+** and confirm the two services are **PORTABLE RAMAN** and **RAMAN GLOBUS TRANSFER**.
+2. Open the private project. Check that **Browse capabilities** lists the three capabilities above. Confirm the broker shown in a new Campaign is **Portable Raman Broker**. Inside a task group, use **+** to check the three service labels, then verify the five **PORTABLE RAMAN** operations and all three **MACHINE LEARNING** endpoints.
 3. Open the original PCL project and verify the original EBL and ALD entries and the original broker remain available.
 4. Run **00 Open Raman Controller** to verify the connection. Run **01 Auto Focus**, check for **Save locally only** and cancel locally. Run **02 Globus Transfer** with a blank session ID to check the local picker without sending files. Close the picker and run **03 Auto Focus and Transfer**. Verify that the settings show **Save locally + VT ARC folder on success** while Globus waits. Cancel locally to keep the instrument idle. Cancellation ends the focus request without uploading.
 

@@ -18,7 +18,7 @@ class FastCancel(threading.Event):
         return self.is_set()
 
 
-class WorkflowTests(unittest.TestCase):
+class WorkflowFixture(unittest.TestCase):
     def setUp(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
@@ -52,7 +52,7 @@ class WorkflowTests(unittest.TestCase):
 
         self.stage.check_ready = feedback
         self.stage.home_for_focus = Mock(side_effect=home)
-        self.ctl.usb = dict(usb_ok=True, axes=feedback())
+        self.ctl.usb = dict(usb_ok=True, axes=feedback(), sensor=self.sensor.info.copy())
         self.ctl.last_probe = time.monotonic()
 
     def run_mock(self):
@@ -63,6 +63,8 @@ class WorkflowTests(unittest.TestCase):
     def approve(self):
         return self.ctl.approve(self.plan, self.ctl.review_home(self.plan))
 
+
+class WorkflowTests(WorkflowFixture):
     def test_default_grid_trajectory(self):
         self.assertEqual(list(w.DEMO.grid()), [(6., 8.), (6.05, 8.), (6.05, 8.05), (6., 8.05)])
 
@@ -240,13 +242,19 @@ class WorkflowTests(unittest.TestCase):
     def test_ihub_optional_link_and_session_id(self):
         doc = schema(Raman)
         endpoints = doc['capabilities']['Portable_Raman']['endpoints']
-        self.assertEqual(set(endpoints), {'open_controller','auto_focus'})
+        self.assertEqual(set(endpoints), {"open_controller", "calibration", "auto_focus", "line_scan", "grid_scan"})
         self.assertNotIn("payload", endpoints["open_controller"]["subscribe"]["message"])
-        payload = endpoints["auto_focus"]["subscribe"]["message"]["payload"]
-        request = doc["components"]["schemas"][payload["$ref"].split("/")[-1]]
-        self.assertFalse(request["additionalProperties"])
-        self.assertEqual(set(request["properties"]), {"focus_id"})
-        self.assertEqual(request["properties"]["focus_id"]["default"], "")
+        expected = {"calibration": {"session_id"}, "auto_focus": {"focus_id","calibration_id"},
+                    "line_scan": {"focus_id","session_id","calibration_id"},
+                    "grid_scan": {"focus_id","session_id","calibration_id"}}
+        for method, fields in expected.items():
+            with self.subTest(method=method):
+                payload = endpoints[method]["subscribe"]["message"]["payload"]
+                request = doc["components"]["schemas"][payload["$ref"].split("/")[-1]]
+                self.assertFalse(request["additionalProperties"])
+                self.assertEqual(set(request["properties"]), fields)
+                for field in request["properties"].values():
+                    self.assertEqual(field["default"], "")
         doc = schema(GlobusTransfer)
         transfer = doc['capabilities']['Globus_Transfer']['endpoints']
         self.assertEqual(set(transfer), {"globus_transfer"})

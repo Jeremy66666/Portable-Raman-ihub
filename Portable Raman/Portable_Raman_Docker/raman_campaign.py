@@ -1,4 +1,4 @@
-"""Bind a completed Auto Focus session to its direct Globus consumer in Raman's orchestrator."""
+"""Bind calibration and measurement IDs along direct Raman campaign edges."""
 from collections import Counter
 from uuid import uuid4
 
@@ -8,8 +8,14 @@ from intersect_orchestrator.app.api.v1.endpoints.orchestrator.models.campaign im
 from intersect_orchestrator.app.core.campaign_orchestrator import CampaignOrchestrator
 
 
-FOCUS = ("vtech.pcl.raman.station.portable-raman", "Portable_Raman", "auto_focus")
+RAMAN = ("vtech.pcl.raman.station.portable-raman", "Portable_Raman")
+CALIBRATION = (*RAMAN, "calibration")
+FOCUS = (*RAMAN, "auto_focus")
+SCANS = {(*RAMAN, method) for method in ("grid_scan", "line_scan")}
+MEASUREMENTS = SCANS | {FOCUS}
 TRANSFER = ("vtech.pcl.raman.station.raman-globus-transfer", "Globus_Transfer", "globus_transfer")
+MODELS = {("vtech.pcl.raman.station.raman-machine-learning", "Machine_Learning", method)
+          for method in ("pca_svm", "cnn", "transformer")}
 
 
 def _endpoint(task):
@@ -29,6 +35,9 @@ def _field(port, key):
 def _bind(port, kind, key, value_id, default=None):
     """Keep all existing unrelated mappings, including renderer output fields."""
     schema = port.json_schema if port else {"type": "object"}
+    # Earlier Calibration blocks had no request payload.
+    if schema.get("type") in (None, "null"):
+        schema["type"] = "object"
     prop = {"type": "string"}
     if default is not None:
         prop["default"] = default
@@ -38,6 +47,34 @@ def _bind(port, kind, key, value_id, default=None):
     return kind(schema=schema, values=values)
 
 
+def _connect(parent, target, key, sources):
+    """INTERSECT resolves matching value UUIDs from this run's output."""
+    incoming, manual = _field(target.input, key)
+    outgoing, _ = _field(parent.output, key)
+    if manual or (sources[incoming] and incoming != outgoing) or sources[outgoing] > 1:
+        raise ValueError(f"Clear {key} and competing mappings on {target.operation_id} before connecting.")
+    # Reuse an existing output for fan-out. Never supply a saved ID as a fallback.
+    value = outgoing or uuid4()
+    parent.output = _bind(parent.output, Output, key, value)
+    target.input = _bind(target.input, Input, key, value)
+
+
+def _require_unset(task, key, sources):
+    current, manual = _field(task.input, key)
+    if manual or sources[current]:
+        raise ValueError(f"Clear {key} on {task.operation_id}. Only a connected step can supply it.")
+
+
+def _link_transfer(measurement, transfer, sources):
+    # Advertise the upload only on the acquisition immediately before it.
+    link = uuid4().hex
+    for task in (measurement, transfer):
+        current, _ = _field(task.input, "focus_id")
+        if sources[current]:
+            raise ValueError("Remove the focus_id mapping. The connection supplies it.")
+        task.input = _bind(task.input, Input, "focus_id", uuid4(), link)
+
+
 def bind_campaign(campaign):
     # Scope changes to the submitted run. The saved editor document is untouched.
     run = campaign.model_copy(deep=True)
@@ -45,41 +82,79 @@ def bind_campaign(campaign):
     sources = Counter(v.id for port in [*run.inputs, *(t.output for t in tasks)]
                       if port for v in port.values)
     for group in run.task_groups:
-        focuses = {t.id: t for t in group.tasks if _endpoint(t) == FOCUS}
-        if not focuses:
-            continue
+        by_id = {t.id: t for t in group.tasks}
+        endpoints = {_endpoint(t) for t in group.tasks}
+        # The editor may serialize tasks in any order. Identify silicon
+        # calibrations consuming a completed search before binding any values.
+        focus_refs = {}
+        for cal in group.tasks:
+            if _endpoint(cal) != CALIBRATION:
+                continue
+            parents = [by_id[d] for d in cal.task_dependencies if d in by_id
+                       and _endpoint(by_id[d]) in MEASUREMENTS | {CALIBRATION}]
+            if not parents:
+                _require_unset(cal, "session_id", sources)
+                continue
+            if len(parents) != 1 or _endpoint(parents[0]) != FOCUS:
+                raise ValueError("Connect one Auto Focus to Calibration to reuse its silicon repeat.")
+            focus_refs[cal.id] = parents[0].id
         paired = set()
         for target in group.tasks:
-            if _endpoint(target) != TRANSFER:
+            endpoint = _endpoint(target)
+            dependencies = [by_id[d] for d in target.task_dependencies if d in by_id]
+            if endpoint == CALIBRATION:
+                if target.id not in focus_refs:
+                    continue
+                parents = [by_id[focus_refs[target.id]]]
+            elif endpoint == FOCUS:
+                parents = [t for t in dependencies if _endpoint(t) == CALIBRATION]
+                if not parents and (CALIBRATION not in endpoints or target.id in focus_refs.values()):
+                    _require_unset(target, "calibration_id", sources)
+                    continue
+                if len(parents) != 1 or parents[0].id in focus_refs or target.id in focus_refs.values():
+                    raise ValueError("Connect Calibration directly before or after Auto Focus.")
+                _connect(parents[0], target, "calibration_id", sources)
                 continue
-            parents = [focuses[dep] for dep in target.task_dependencies if dep in focuses]
-            incoming, session = _field(target.input, "session_id")
-            if not parents:
-                # An independent saved-session request remains explicit. An idle picker
-                # on the same canvas must not take the instrument's setup window.
-                if not session and not sources[incoming]:
-                    target.input = _bind(target.input, Input, "focus_id", uuid4(), "unlinked")
+            elif endpoint in SCANS:
+                parents = [t for t in dependencies if _endpoint(t) in MEASUREMENTS | {CALIBRATION}]
+                if not parents and not endpoints & {FOCUS, CALIBRATION}:
+                    # A standalone scan holds the current height. Never fall back
+                    # to this mode for a broken Auto Focus or Calibration edge.
+                    _require_unset(target, "session_id", sources)
+                    _require_unset(target, "calibration_id", sources)
+                    continue
+                if len(parents) != 1 or (parents[0].id not in focus_refs and _endpoint(parents[0]) != FOCUS):
+                    raise ValueError("Connect one Auto Focus to the scan, directly or through Calibration.")
+                if parents[0].id in focus_refs:
+                    _connect(parents[0], target, "calibration_id", sources)
+                else:
+                    _require_unset(target, "calibration_id", sources)
+            elif endpoint == TRANSFER or endpoint in MODELS:
+                if endpoint == TRANSFER and any(_endpoint(t) == CALIBRATION for t in dependencies):
+                    raise ValueError("Connect Globus Transfer after the final measurement, not Calibration.")
+                parents = [t for t in dependencies if _endpoint(t) in MEASUREMENTS
+                           or (endpoint in MODELS and _endpoint(t) == TRANSFER)]
+                if not parents:
+                    incoming, session = _field(target.input, "session_id")
+                    if not session and not sources[incoming]:
+                        if endpoint in MODELS:
+                            raise ValueError("Machine Learning needs a session ID or a direct measurement or transfer connection.")
+                        # A disconnected picker must not interrupt the instrument dialog.
+                        if endpoints & (MEASUREMENTS | {CALIBRATION}):
+                            target.input = _bind(target.input, Input, "focus_id", uuid4(), "unlinked")
+                    continue
+                if len(parents) != 1:
+                    raise ValueError(f"Connect exactly one source to {target.operation_id}.")
+            else:
                 continue
-            if len(parents) != 1 or parents[0].id in paired:
-                raise ValueError("Connect each Auto Focus to exactly one Globus Transfer.")
-            focus = parents[0]
-            paired.add(focus.id)
-            outgoing, _ = _field(focus.output, "session_id")
-            if session or (sources[incoming] and incoming != outgoing) or sources[outgoing] > 1:
-                raise ValueError("Clear the saved session ID and competing mappings before linking Auto Focus.")
-            for task in (focus, target):
-                current, _ = _field(task.input, "focus_id")
-                if sources[current]:
-                    raise ValueError("Remove the focus_id mapping. The connection supplies it.")
-
-            # Native INTERSECT data flow resolves a downstream input by output UUID.
-            # No session default is allowed. Only the actual result can supply it.
-            session_value = outgoing or uuid4()
-            focus.output = _bind(focus.output, Output, "session_id", session_value)
-            target.input = _bind(target.input, Input, "session_id", session_value)
-            link = uuid4().hex
-            focus.input = _bind(focus.input, Input, "focus_id", uuid4(), link)
-            target.input = _bind(target.input, Input, "focus_id", uuid4(), link)
+            parent = parents[0]
+            if endpoint not in MODELS:
+                if parent.id in paired:
+                    raise ValueError("Keep a single acquisition path and connect Globus Transfer after the final measurement.")
+                paired.add(parent.id)
+            _connect(parent, target, "session_id", sources)
+            if endpoint == TRANSFER:
+                _link_transfer(parent, target, sources)
     return run
 
 
