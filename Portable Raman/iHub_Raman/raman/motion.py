@@ -13,11 +13,13 @@ import time
 from collections import deque
 from functools import partial
 from pathlib import Path
-from .devices import SERIALS, ACTUATOR_SERIALS
 from .kdc_readback import read_configuration
 
 
+# Controller rear labels and Z825B cable labels on this specific station.
 # Thorlabs APT Host-Controller Communications Protocol, issue 44.1, p. 36.
+SERIALS = {"X": "27266528", "Y": "27266445", "Z": "27266446"}
+ACTUATOR_SERIALS = {"X": "174727", "Y": "174729", "Z": "174849"}
 ACTUATOR_MODEL = "Z825B"
 COUNTS_PER_MM = 34554.96
 # Outermost historical commands, not the physical or safe travel of a stage.
@@ -33,7 +35,7 @@ Z_HOME_TOLERANCE = 5
 Z_REVIEW_ONLY = "Small negative Z residual. Review Z Home before a search."
 READ_ONLY = "Read-only mode. Set software travel limits for all three axes."
 UNREFERENCED = "Axis has not been homed."
-# KDC101 Z-axis feedback from the station's Dec 21 preflight. This is
+# KDC101 27266446 feedback from the station's Dec 21 preflight. This is
 # a settings fingerprint, never an instruction to write motor parameters.
 Z_HOME_PROFILE = dict(home_direction=2, home_switch=1, home_velocity=772970,
                       home_offset=10366, cw_hardware=2, ccw_hardware=2)

@@ -9,7 +9,7 @@ from tests import test_motion
 CONFIG = dict(soft_mode=1, cw_hardware=2, ccw_hardware=2,
               cw_position=103665, ccw_position=34555, home_direction=2,
               home_switch=1, home_velocity=772970, home_offset=10366)
-X, Y, Z = (test_motion.TEST_SERIALS[a].encode() for a in "XYZ")
+X, Y, Z = (motion.SERIALS[a].encode() for a in "XYZ")
 
 
 class QtCompatibilityTests(unittest.TestCase):

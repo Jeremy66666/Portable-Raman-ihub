@@ -1,16 +1,16 @@
 {
-  "id": "1f3b8f2c-1778-4b50-8c28-1c865b39134c",
-  "run_id": "bb259730-71c2-46b1-a14f-98de3518160d",
+  "id": "2d406b41-9c2b-4642-b9f4-399adc91c9f2",
+  "run_id": "a1815155-e4c4-4757-8ce9-76eeb2d35367",
   "name": "02 Globus Transfer",
   "user": "system",
   "description": "Leave session_id blank to choose a measurement on the instrument PC. Enter an exact completed session ID to queue or resume its transfer to VT ARC. Only SUCCEEDED confirms delivery.",
   "selected_broker_id": "2",
   "task_groups": [
     {
-      "id": "2bdc5808-293c-4552-b323-321e674bc0b8",
+      "id": "99e37e46-3783-44d9-bae0-31b00296269e",
       "tasks": [
         {
-          "id": "45569dce-81f6-499f-a42c-ab19f1773fb5",
+          "id": "5b1ead7b-c25d-4271-a50a-66546efbb174",
           "hierarchy": "capability",
           "capability": "Globus_Transfer",
           "operation_id": "globus_transfer",
@@ -25,10 +25,10 @@
           },
           "capability_metadata": {
             "name": "Globus_Transfer",
-            "created_at": "2026-12-21T17:50:48.114760",
+            "created_at": "2026-12-23T22:46:29.210929",
             "broker_id": 2,
             "service_id": 17,
-            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "last_lifecycle_message": "2026-12-23T22:47:29.202566",
             "lifecycle_error": null,
             "lifecycle_error_at": null,
             "endpoints_schema": {
@@ -316,8 +316,8 @@
                 }
               }
             },
-            "id": 36001,
-            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+            "id": 43822,
+            "lifecycle_last_updated": "2026-12-23T22:47:29.240499"
           },
           "endpoint_channel": {
             "publish": {
@@ -352,12 +352,12 @@
           }
         },
         {
-          "id": "0df3b01b-1bbe-46b5-b543-23396bf5f795",
+          "id": "9200c65b-a692-4531-b247-6f65d6b5eaed",
           "hierarchy": "renderer",
           "capability": "Renderer",
           "operation_id": "text-renderer",
           "task_dependencies": [
-            "45569dce-81f6-499f-a42c-ab19f1773fb5"
+            "5b1ead7b-c25d-4271-a50a-66546efbb174"
           ],
           "event_name": null,
           "input": null,
@@ -372,7 +372,7 @@
             "__visualization_config": {
               "input_mappings": {
                 "text": {
-                  "sourceNodeId": "45569dce-81f6-499f-a42c-ab19f1773fb5",
+                  "sourceNodeId": "5b1ead7b-c25d-4271-a50a-66546efbb174",
                   "sourcePath": "message"
                 }
               }
@@ -384,9 +384,9 @@
       "objectives": [],
       "ui_edges": [
         {
-          "id": "7136fe8a-8809-4d93-8e6e-ebade2ff7012",
-          "source": "45569dce-81f6-499f-a42c-ab19f1773fb5",
-          "target": "0df3b01b-1bbe-46b5-b543-23396bf5f795",
+          "id": "e16adede-69b8-4ca9-b4ba-265ebcb7a0c7",
+          "source": "5b1ead7b-c25d-4271-a50a-66546efbb174",
+          "target": "9200c65b-a692-4531-b247-6f65d6b5eaed",
           "sourceHandle": "output-right",
           "targetHandle": "input-left",
           "data": {

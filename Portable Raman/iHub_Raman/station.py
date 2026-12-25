@@ -23,6 +23,8 @@ from raman.motion import SERIALS, ACTUATOR_MODEL, COUNTS_PER_MM, active_limits, 
 from raman.plot import Chart, peaks
 from raman.spectrometer import Power, validate_integration
 from raman.workflow import Plan
+from raman.linked_scan import ScanPlan
+from raman.scan_ui import linked_dialog
 from raman.zero_focus import ZeroPlan
 from raman.desktop import (PROJECT, STATION, SDK, ONLINE, RESTORE, STOPPING, STOP_REQUEST,
                            STOP_BLOCKED, STOP_COMPLETE, Signal, running, unique, usb_signals, LAUNCHER)
@@ -329,6 +331,7 @@ class Station:
         self.foreground=foreground
         self.cal_fit=True
         self.await_reference=None
+        self.calibration_waiter=None
         self.subtract_dark=tk.BooleanVar(value=True)
         self.full_range=tk.BooleanVar(value=False)
         self.focus=tk.BooleanVar(value=False)
@@ -394,7 +397,6 @@ class Station:
         g=self.tools.group()
         self.zero_btn=ttk.Button(g,text="Auto Focus",command=lambda:self.safe(lambda:self.before_operation(self.zero_dialog)))
         self.zero_btn.pack(side="left",padx=(0,3))
-        ttk.Label(g,text="Grid / 1D: Low").pack(side="left",padx=(7,5))
         self.scan_btn=self.button(g,"Grid Scan",lambda:self.launch(None))
         g=self.tools.group()
         self.axis=ttk.Combobox(g,state="readonly",values=("Y axis","X axis"),width=7,font=BASE)
@@ -486,7 +488,8 @@ class Station:
         try:
             fn()
         except Exception as exc:
-            if self.ctl.snapshot()["state"] in MANUAL_LASER or self.ctl.focus_light is not None:
+            if (self.ctl.snapshot()["state"] in MANUAL_LASER or self.ctl.focus_light is not None
+                    or self.ctl.linked_scan is not None):
                 self.ctl.laser_off("UI exception")
                 self.laser.append(f"OFF requested. Verify hardware shutdown. {exc}","error")
                 return
@@ -546,7 +549,7 @@ class Station:
                   "Set 1 × 1 for Z only. The stage returns to Clearance Z after each point.\n"
                   "Each point uses 5 coarse frames, 5 fine frames and 1 repeat.").grid(
                   row=3,columnspan=4,padx=7,pady=(7,2),sticky="w")
-        def apply():
+        def apply(*, refocus=None):
             config={k:v.get().strip() for k,v in values.items()}
             try:
                 for k,v in config.items():
@@ -566,6 +569,13 @@ class Station:
             self.stages.sync_limits()
             self.raman.append(f"Grid {config['nx']} × {config['ny']} · Z autofocus ±{config['radius']} mm.")
             win.destroy()
+            if refocus:
+                axis=self.axis.get()[0] if refocus=="line" else None
+                self.safe(lambda:self.before_operation(lambda:self.review_scan(axis)))
+        advanced=ttk.Frame(panel)
+        advanced.pack(fill="x",pady=4)
+        ttk.Button(advanced,text="Review 1D + per-point AF...",command=lambda:apply(refocus="line")).pack(side="left")
+        ttk.Button(advanced,text="Review Grid + per-point AF...",command=lambda:apply(refocus="grid")).pack(side="left",padx=6)
         ttk.Button(panel,text="Cancel",command=win.destroy).pack(side="right")
         ttk.Button(panel,text="Apply",command=apply).pack(side="right",padx=6)
         note_label=ttk.Label(panel,text="Apply saves settings only. No motion.",wraplength=340)
@@ -597,7 +607,7 @@ class Station:
         self.laser_ready=None
         self.ld_btn.state(["disabled"])
 
-    def footer_action(self,caption,detail,run,*,completion=None):
+    def footer_action(self,caption,detail,run,*,completion=None,continuous_xy=False):
         """One local decision in the status bar. A check or timeout can never start hardware."""
         if self.review_panel is not None or self.pending_review is not None or self.laser_deadline is not None:
             if completion is not None:
@@ -618,7 +628,10 @@ class Station:
             # Cancel, expiry, Esc and window close all destroy this panel.
             panel.bind("<Destroy>",lambda e:completion.cancel() if e.widget is panel else None)
         label=ttk.Label(panel,text=detail,anchor="w",width=1)
+        approved=tk.BooleanVar(panel, value=False) if continuous_xy else None
         def commit():
+            if approved is not None and not approved.get():
+                return
             if self.review_panel is not panel:
                 return
             with ctl.lock:
@@ -640,6 +653,11 @@ class Station:
         confirm.pack(side="right",padx=(4,0))
         cancel=ttk.Button(panel,text="Cancel",command=self.clear_review)
         cancel.pack(side="right",padx=4)
+        if approved is not None:
+            confirm.state(["disabled"])
+            ttk.Checkbutton(panel,text="SOP permits continuous XY · Path and dose checked",
+                            variable=approved, command=lambda:confirm.state(
+                                ["!disabled" if approved.get() else "disabled"])).pack(side="right",padx=4)
         label.pack(side="left",fill="x",expand=True)
         panel.place(x=0,y=0,relwidth=1,relheight=1)
         panel.lift()
@@ -647,7 +665,8 @@ class Station:
         self.root.after(60000,lambda:self.clear_review() if self.review_panel is panel else None)
 
     def end_manual(self):
-        if self.ctl.snapshot()["state"] in MANUAL_LASER or self.ctl.focus_light is not None:
+        if (self.ctl.snapshot()["state"] in MANUAL_LASER or self.ctl.focus_light is not None
+                or self.ctl.linked_scan is not None):
             self.ctl.laser_off()
             self.clear_review()
         elif self.laser_deadline is not None:
@@ -657,7 +676,7 @@ class Station:
         self.clear_review()
         self.ctl.stop()
 
-    def zero_dialog(self, *, from_ihub=False, focus_id="", completion=None):
+    def zero_dialog(self, *, from_ihub=False, focus_id="", calibration_id="", completion=None):
         win,panel=self.dialog("Auto Focus")
         self.focus_dialog=win
         reviewing=False
@@ -672,6 +691,11 @@ class Station:
                   font=appearance.LARGE).pack(anchor="w",pady=(0,8))
         output=ttk.Label(panel)
         output.pack(anchor="w",pady=(0,6))
+        if from_ihub:
+            text=spectrum_ui.profile_text(self.ctl)
+            if calibration_id:
+                text+="\nSwitch to your sample if needed. Check the full Z Home path before sample Auto Focus."
+            ttk.Label(panel,text=text,wraplength=490).pack(anchor="w",pady=(0,6))
         box=ttk.LabelFrame(panel,text="Auto Focus settings",padding=10)
         box.pack(fill="x")
         # Never inherit manual High or a previous run's illuminated travel.
@@ -711,6 +735,8 @@ class Station:
             ms=validate_integration(integration.get())
             with self.ctl.lock:
                 self.ctl._idle()
+                if calibration_id and self.ctl.calibration_id!=calibration_id:
+                    raise ValueError("Calibration changed. Restart the Campaign.")
                 if checked is None or checked is not self.ctl.usb:
                     raise ValueError("Select Check USB here to verify the instrument before review.")
                 if (not self.ctl.usb.get("usb_ok") or not self.ctl.last_probe or
@@ -777,7 +803,7 @@ class Station:
                                  "Check the full Home path.\n"
                                  f"Z {plan.start:g} → {plan.last_target_mm:.5f} mm · {plan.settings_label}\n"
                                  f"{plan.intervals+1} coarse + 11 fine + 1 repeat · {plan.light_timeout_s} s timeout\n"
-                                 f"Z park after laser OFF: {plan.clearance:.6f} mm"
+                                 "After SDK OFF, Z stays at the confirmed focus."
                                  + (f"\nFirst sample at Home. Fine moves start at ≥{plan.clearance:.6f} mm."
                                     if plan.start==0 else ""))
                 enabled=True
@@ -805,7 +831,8 @@ class Station:
             os.startfile(Path(__file__).resolve().parents[1] / "Start Portable Raman.cmd")
 
     def launch(self,axis):
-        self.before_operation(lambda:self.review_scan(axis))
+        operation="grid_scan" if axis is None else "line_scan"
+        self.before_operation(lambda:linked_dialog(self,operation,None,False,Future(),manual_axis=axis or "XY"))
 
     def review_scan(self,axis):
         if not self.ctl.usb.get("usb_ok") or not self.ctl.last_probe or time.monotonic()-self.ctl.last_probe>300:
@@ -824,7 +851,15 @@ class Station:
             z_start=reviewed["counts"]["Z"]/COUNTS_PER_MM
             limits=(f"Z {plan.start:g}–{plan.maximum:g} mm · Step {plan.step:g} mm · Continuous {plan.settings_label}"
                     f" · XY fixed · Home from {z_start:.5f} mm (OFF) · ≤{plan.exposure_count} frames · {plan.light_timeout_s} s timeout"
-                    f" · Park Z {plan.clearance:.6f} mm (OFF)")
+                    " · Hold confirmed focus after OFF")
+        elif isinstance(plan,ScanPlan):
+            name=plan.label
+            focus_settings=plan.continuous_settings
+            preset=f"{plan.preset.label} · {plan.integration_ms} ms"
+            xs,ys=zip(*plan.grid())
+            source="Manual" if plan.manual else "Focus"
+            limits=(f"Continuous · {plan.light_timeout_s} s timeout · X {min(xs):g}–{max(xs):g}"
+                    f"  Y {min(ys):g}–{max(ys):g} · {source} Z {plan.sample_z:.5f} mm")
         else:
             name=f"{plan.nx}×{plan.ny} scan"
             z=plan.origin["Z"]
@@ -833,15 +868,23 @@ class Station:
                     f"Z {z-plan.radius:g}–{z+plan.radius:g} → {plan.clearance:g} mm")
         def start():
             try:
+                if completion is not None and completion.done():
+                    raise RuntimeError("Campaign expired. Close this window.")
                 code=self.ctl.approve(plan,reviewed,focus_settings=focus_settings)
                 self.ctl.start(code,completion=completion)
             except Exception:
                 if completion is not None and not completion.done():
-                    completion.set_exception(RuntimeError("Auto Focus could not start. Check the local controller."))
+                    completion.set_exception(RuntimeError(f"{name} could not start. Check the local controller."))
                 raise
         route="Local + VT ARC folder" if linked else "Local only"
-        self.footer_action(f"SOP verified · Start {name} · {preset}",
-                           f"{route} · Home Z · {limits}",start,completion=completion)
+        if not isinstance(plan,ScanPlan):
+            limits="Home Z · "+limits
+        if isinstance(plan,ScanPlan):
+            self.footer_action(f"Start {name} · {preset}",f"{route} · {limits}",start,
+                               completion=completion,continuous_xy=True)
+        else:
+            self.footer_action(f"SOP verified · Start {name} · {preset}",
+                               f"{route} · {limits}",start,completion=completion)
 
     def capture_dark(self):
         ms=validate_integration(self.integration.get())
@@ -850,6 +893,11 @@ class Station:
     def check_usb(self):
         if self.ctl.laser_fault:
             self.reset_power()
+            if running(SDK):
+                self.ctl.report(message="Verify OFF blocked. The Raman SDK is still in use. "
+                                "No new laser reading. Keep the beam enclosed and verify hardware "
+                                "shutdown on site. Verify OFF only reads the instrument.")
+                return
             if not messagebox.askokcancel("Verify OFF · Read only",
                     self.ctl.recovery_notice()+"\n\n"
                     "Keep the beam enclosed. If shutdown is uncertain, use the hardware emergency procedure.\n\n"
@@ -1042,7 +1090,7 @@ class Station:
         """A linked step always receives the completed acquisition's exact ID."""
         current=self.root.grab_current()
         if focus_id and not session_id:
-            raise RuntimeError("Missing Auto Focus result. Nothing was queued.")
+            raise RuntimeError("Missing measurement result. Nothing was queued.")
         state=self.ctl.snapshot()
         if self.ctl.active and state["state"]=="UPLOADING":
             sid=state["session_id"]
@@ -1052,8 +1100,9 @@ class Station:
             return dict(status="BUSY",message="Auto Focus is open. No transfer added. "
                         "Connect the two nodes directly in a new run or select a saved session later.")
         if not session_id and self.ctl.focus_light is not None and state["state"]=="SCANNING":
+            name=self.ctl.linked_scan.label if self.ctl.linked_scan else "Auto Focus"
             return dict(status="SCANNING",session_id=state["session_id"],
-                        message=f"Auto Focus {state['session_id']} is in progress. No transfer added.")
+                        message=f"{name} {state['session_id']} is in progress. No transfer added.")
         if current is not None and current is self.transfer_dialog and not session_id:
             current.lift()
             return dict(status="SELECT",message="Choose a session in the open Globus Transfer window.")
@@ -1063,8 +1112,8 @@ class Station:
         except OSError:
             raise RuntimeError("Cannot read the Raman sessions folder.") from None
         if session_id:
-            if focus_id and rows[0]["kind"]!="Auto Focus":
-                raise RuntimeError("Expected a completed Auto Focus result.")
+            if focus_id and rows[0]["kind"] not in ("Auto Focus","Line Scan","Grid Scan"):
+                raise RuntimeError("Expected a completed Auto Focus, Line Scan or Grid Scan.")
             return self.queue_transfer(rows[0],wait=True)
 
         win,panel=self.dialog("Globus Transfer")
@@ -1242,17 +1291,19 @@ class Station:
 
     def update_laser_heading(self,state,rows,idle_ready,preparing,fault,busy):
         light=self.ctl.focus_light
+        scan=self.ctl.linked_scan
         if fault:
             hint="Verify OFF required"
         elif light is not None:
+            name=scan.label if scan is not None else "Auto Focus"
             if light.record["off_verified"]:
-                hint="Auto Focus · SDK OFF"
+                hint=f"{name} · SDK OFF"
             elif light.stopping():
-                hint="Auto Focus · Stopping"
+                hint=f"{name} · Stopping"
             elif light.enabled.is_set():
                 hint=f"SDK ON · {light.plan.preset.label} · {light.plan.integration_ms} ms"
             else:
-                hint="Auto Focus · Preparing"
+                hint=f"{name} · Preparing"
         elif state in MANUAL_LASER:
             hint={"LASER_STARTING":"Starting · Laser OFF cancels",
                   "LASER_ENABLED":"SDK ON · "+self.power.get(),
@@ -1296,6 +1347,7 @@ class Station:
             frame,kind,history=self.ctl.frame,self.ctl.display_kind,list(self.ctl.history)
             live=self.ctl.live
             focusing=self.ctl.focus_light is not None
+            linked=self.ctl.linked_scan is not None
             preview,saving=live.status() if live is not None else (False,False)
             events=list(self.ctl.events)
             self.ctl.events.clear()
@@ -1351,9 +1403,21 @@ class Station:
         manual=state in MANUAL_LASER
         if self.await_reference and not busy:
             sid,self.await_reference=self.await_reference,None
+            waiter,self.calibration_waiter=self.calibration_waiter,None
             if state=="REFERENCE_SAVED" and frame and frame.get("session_id")==sid:
-                self.root.after_idle(lambda:self.safe(lambda:spectrum_ui.calibration_dialog(self)))
-        self.manual_controls(manual or focusing or reviewing or preparing)
+                def resume():
+                    if waiter is not None and waiter.done():
+                        return
+                    try:
+                        spectrum_ui.calibration_dialog(self,completion=waiter,reference_id=sid)
+                    except Exception:
+                        if waiter is not None:
+                            waiter.cancel()
+                        raise
+                self.root.after_idle(lambda:self.safe(resume))
+            elif waiter is not None and not waiter.done():
+                waiter.set_exception(RuntimeError(f"Calibration {state}. No upload. {s['message']}"))
+        self.manual_controls(manual or focusing or linked or reviewing or preparing)
         enabled=state=="LASER_ENABLED" and live is not None and not fault
         idle_ready=(not busy and not fault and not self.pending_review and not self.ctl.closing
                     and usb.get("usb_ok") and self.ctl.last_probe and not active_limits(rows)
@@ -1373,7 +1437,7 @@ class Station:
             b.state(["disabled" if busy or (fault and b is not self.stages.usb_btn) else "!disabled"])
         self.arm_laser_btn.state(["!disabled" if idle_ready else "disabled"])
         self.ld_btn.state(["!disabled" if self.laser_ready is not None else "disabled"])
-        self.off_btn.state(["!disabled" if manual or focusing or preparing else "disabled"])
+        self.off_btn.state(["!disabled" if manual or focusing or linked or preparing else "disabled"])
         self.update_laser_heading(state,rows,idle_ready,preparing,fault,busy)
         if active_limits(rows) or software_limits(rows):
             for b in (self.scan_btn,self.line_btn):
@@ -1404,7 +1468,7 @@ class Station:
         self.message.config(text=message)
         if self.root.state() in ("normal","zoomed"):
             self.ctl.last_ui_tick=time.monotonic()
-        elif manual or focusing:
+        elif manual or focusing or linked:
             self.ctl.laser_off("Window not visible")
         self.root.after(120,self.tick)
 
@@ -1449,13 +1513,13 @@ class Station:
             ok.set(passed)
             done.set()
 
-    def request_window(self, *, action="open_controller", session_id="", focus_id=""):
+    def request_window(self, *, action="open_controller", session_id="", focus_id="", calibration_id=""):
         """Broker thread. Serialize requests on the desktop with local operations."""
         if self.shutdown.is_set():
             raise RuntimeError("The station is shutting down.")
         reply=Future()
         try:
-            self.window_requests.put_nowait((reply,action,session_id,focus_id))
+            self.window_requests.put_nowait((reply,action,session_id,focus_id,calibration_id))
             return reply.result(timeout=5)
         except queue.Full:
             raise RuntimeError("Another request to show the controller is pending.") from None
@@ -1468,10 +1532,27 @@ class Station:
             self.root.deiconify()
         (self.root.grab_current() or self.root).lift()
 
-    def show_autofocus(self,focus_id=""):
-        self.require_desktop_idle("Auto Focus")
+    def show_acquisition(self,action,session_id,focus_id,calibration_id):
+        self.require_desktop_idle(action.replace("_"," ").title())
         done=Future()
-        self.zero_dialog(from_ihub=True,focus_id=focus_id,completion=done)
+        if action=="calibration":
+            if session_id:
+                self.ctl.review_silicon_focus(session_id)
+            spectrum_ui.calibration_dialog(self,completion=done,focused_session=session_id)
+        elif action=="auto_focus":
+            if calibration_id and (calibration_id!=self.ctl.calibration_id or not self.ctl.profile):
+                raise RuntimeError("The linked calibration is no longer active. Restart the Campaign.")
+            self.zero_dialog(from_ihub=True,focus_id=focus_id,calibration_id=calibration_id,completion=done)
+        elif action in ("line_scan","grid_scan") and not session_id and not calibration_id:
+            linked_dialog(self,action,None,bool(focus_id),done)
+        else:
+            plane=self.ctl.focus_plane
+            if plane is None or plane.session_id!=session_id:
+                raise RuntimeError("Connect the current successful Auto Focus directly or through Calibration.")
+            if (plane.calibration_id!=calibration_id or
+                    (calibration_id and (self.ctl.calibration_id!=calibration_id or not self.ctl.profile))):
+                raise RuntimeError("The scan calibration does not match the confirmed Auto Focus.")
+            linked_dialog(self,action,plane,bool(focus_id),done)
         return done
 
     def require_desktop_idle(self,title):
@@ -1501,7 +1582,7 @@ class Station:
                 self.root.destroy()
                 return
         try:
-            reply,action,session_id,focus_id=self.window_requests.get_nowait()
+            reply,action,session_id,focus_id,calibration_id=self.window_requests.get_nowait()
         except queue.Empty:
             reply=None
         requested=reply is not None and reply.set_running_or_notify_cancel()
@@ -1509,8 +1590,8 @@ class Station:
             result=None
             try:
                 self.show_window()
-                if requested and action=="auto_focus":
-                    result=self.show_autofocus(focus_id)
+                if requested and action in ("calibration","auto_focus","line_scan","grid_scan"):
+                    result=self.show_acquisition(action,session_id,focus_id,calibration_id)
                 elif requested and action=="globus_transfer":
                     result=self.show_transfer(session_id,focus_id)
             except RuntimeError as exc:

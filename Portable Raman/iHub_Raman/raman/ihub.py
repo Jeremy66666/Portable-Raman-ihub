@@ -8,8 +8,9 @@ from intersect_sdk import (
     IntersectService, IntersectServiceConfig, ControlPlaneConfig, HierarchyConfig,
     get_schema_from_capability_implementations, intersect_message, intersect_status,
 )
-from pydantic import BaseModel, ConfigDict, Field
-from .capabilities import RAMAN_SERVICE, TRANSFER_SERVICE
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from .capabilities import RAMAN_SERVICE, TRANSFER_SERVICE, ML_SERVICE
+from .machine_learning import PYTHON as ML_PYTHON, predict
 from .transfer import SESSION_ID
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,13 +30,56 @@ class FocusResult(Result):
     status: str
 
 
-class FocusRequest(BaseModel):
+class CalibrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
+                            description="Leave blank. A connected Auto Focus supplies its silicon repeat.")
+
+    # Old standalone Calibration nodes send null. Keep a named request here
+    # because INTERSECT keys all Annotated inputs by the same schema name.
+    @model_validator(mode="before")
+    @classmethod
+    def standalone(cls, data):
+        return {} if data is None else data
+
+
+class CalibrationResult(Result):
+    session_id: str = ""
+    calibration_id: str = Field(pattern="^[0-9a-f]{32}$")
+    offset_cm_1: float
+
+
+class LinkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     focus_id: str = Field(default="", pattern="^(?:[0-9a-f]{32})?$",
                           description="Assigned by the dedicated Campaign service. Leave blank.")
 
 
-class TransferRequest(FocusRequest):
+class FocusRequest(LinkRequest):
+    calibration_id: str = Field(default="", pattern="^(?:[0-9a-f]{32})?$",
+                                description="Leave blank. A connected Calibration supplies this ID.")
+
+
+class ScanRequest(LinkRequest):
+    calibration_id: str = Field(default="", pattern="^(?:[0-9a-f]{32})?$",
+                                description="Assigned only when Calibration follows Auto Focus.")
+    session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
+                            description="Connect Auto Focus to reuse its plane, or leave blank to hold the current Z.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def standalone(cls, data):
+        return {} if data is None else data
+
+
+class ScanResult(FocusResult):
+    confirmed_z_mm: float | None
+    manual_z_mm: float | None = None
+    focus_session_id: str
+    point_count: int
+
+
+class TransferRequest(LinkRequest):
     focus_id: str = Field(default="", pattern="^(?:[0-9a-f]{32}|unlinked)?$",
                           description="Assigned from the Campaign connection. Leave blank.")
     session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
@@ -60,18 +104,19 @@ class _Desktop(IntersectBaseCapabilityImplementation):
         """Read station state. No command or USB access."""
         return self.control.snapshot()["state"]
 
-    def _display(self, action, session_id="", focus_id=""):
+    def _display(self, action, session_id="", focus_id="", **options):
         if self.show_window is None:
             raise IntersectCapabilityError("The station has no desktop window.")
         try:
-            result = self.show_window(action=action, session_id=session_id, focus_id=focus_id)
+            result = self.show_window(action=action, session_id=session_id, focus_id=focus_id, **options)
             if not isinstance(result, Future):
                 return result
             # Only this request thread waits. Tk, the instrument and broker heartbeats continue.
             try:
-                return result.result(timeout=25*60)
+                # Include the local review, continuous XY interval and export.
+                return result.result(timeout=(60 if action == "grid_scan" else 25)*60)
             except CancelledError:
-                raise RuntimeError("Auto Focus cancelled locally. No upload requested.") from None
+                raise RuntimeError(f"{action.replace('_',' ').title()} cancelled locally. No upload requested.") from None
             except TimeoutError:
                 result.cancel()
                 raise RuntimeError("Campaign wait expired. Check the controller and any active task before retrying.") from None
@@ -80,7 +125,7 @@ class _Desktop(IntersectBaseCapabilityImplementation):
 
 
 class Raman(_Desktop):
-    """Open the local controller or review Auto Focus."""
+    """Open the local controller and review acquisitions at the instrument."""
     intersect_sdk_capability_name = "Portable_Raman"
 
     @intersect_message()
@@ -90,9 +135,22 @@ class Raman(_Desktop):
         return Result(message="Raman Controller shown on the instrument PC.")
 
     @intersect_message()
+    def calibration(self, request: CalibrationRequest) -> CalibrationResult:
+        """Review the connected Auto Focus silicon repeat or a standalone reference. Continue after Apply."""
+        sid = request.session_id
+        row = self._display("calibration", sid)
+        if (row.get("state") != "APPLIED" or not row.get("calibration_id")
+                or row.get("session_id", "") != sid):
+            raise IntersectCapabilityError("Calibration was not applied. Check the station.")
+        offset = row["offset_cm_1"]
+        return CalibrationResult(session_id=sid, calibration_id=row["calibration_id"], offset_cm_1=offset,
+                                 message=f"Silicon calibration applied. Offset {offset:+.3f} cm^-1.")
+
+    @intersect_message()
     def auto_focus(self, request: Annotated[FocusRequest, Field(default_factory=FocusRequest)]) -> FocusResult:
-        """Wait for local approval, acquisition, shutdown, parking and saved files."""
-        row = self._display("auto_focus", focus_id=request.focus_id)
+        """Wait for local approval, acquisition, verified shutdown and a saved focus plane."""
+        options = {"calibration_id": request.calibration_id} if request.calibration_id else {}
+        row = self._display("auto_focus", focus_id=request.focus_id, **options)
         if row["state"] != "SAVED_LOCAL" or row.get("confirmed_z_mm") is None:
             if row["state"] == "LASER_FAULT":
                 # A failed acquisition must never supply a session ID to the transfer node.
@@ -102,6 +160,33 @@ class Raman(_Desktop):
         sid, z = row["session_id"], row["confirmed_z_mm"]
         return FocusResult(status="SAVED_LOCAL", session_id=sid, confirmed_z_mm=z,
                            message=f"Focus Z {z:.5f} mm. Saved locally in {sid}.")
+
+    def _scan(self, operation, request, count):
+        if request.calibration_id and not request.session_id:
+            raise IntersectCapabilityError("Missing Auto Focus for the linked calibration.")
+        options = {"calibration_id": request.calibration_id} if request.calibration_id else {}
+        row = self._display(operation, request.session_id, request.focus_id, **options)
+        manual = not request.session_id
+        z = row.get("manual_z_mm" if manual else "confirmed_z_mm")
+        if (row.get("state") != "SAVED_LOCAL" or row.get("point") != count or z is None
+                or not row.get("session_id") or row["session_id"] == request.session_id):
+            raise IntersectCapabilityError(f"{operation} incomplete. No upload. {row.get('message','')}")
+        sid = row["session_id"]
+        source = "current" if manual else "focus"
+        return ScanResult(session_id=sid, focus_session_id=request.session_id, point_count=count,
+                          confirmed_z_mm=None if manual else z, manual_z_mm=z if manual else None,
+                          status="SAVED_LOCAL",
+                          message=f"{operation} saved {count} points at {source} Z {z:.5f} mm in {sid}.")
+
+    @intersect_message()
+    def grid_scan(self, request: ScanRequest) -> ScanResult:
+        """Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."""
+        return self._scan("grid_scan", request, 100)
+
+    @intersect_message()
+    def line_scan(self, request: ScanRequest) -> ScanResult:
+        """Review ten X or Y positions at fixed Z. Continuous illumination includes moves."""
+        return self._scan("line_scan", request, 10)
 
 
 class GlobusTransfer(_Desktop):
@@ -115,7 +200,7 @@ class GlobusTransfer(_Desktop):
         if request.focus_id == "unlinked":
             return TransferResult(status="LOCAL_ONLY",message="Transfer disconnected. No files sent.")
         if request.focus_id and not sid:
-            raise IntersectCapabilityError("Missing Auto Focus session ID. No transfer requested.")
+            raise IntersectCapabilityError("Missing acquisition session ID. No transfer requested.")
         row = self._display("globus_transfer", sid, request.focus_id)
         status = row.get("state", row.get("status"))
         if not sid and status in ("SELECT","EMPTY"):
@@ -126,14 +211,76 @@ class GlobusTransfer(_Desktop):
         focus = ""
         if request.focus_id:
             record = json.loads((self.control.data/sid/"completion.json").read_bytes())
-            focus = f"Focus Z {record['zero_search']['confirmed_z_mm']:.5f} mm. "
+            if "zero_search" in record:
+                focus = f"Focus Z {record['zero_search']['confirmed_z_mm']:.5f} mm. "
+            else:
+                ref = record["plan"]["reference"]
+                source, z = (("manual", ref["manual_z_mm"]) if "manual_z_mm" in ref
+                             else ("focus", ref["confirmed_z_mm"]))
+                focus = f"{record['scan_type']} {record['point_count']} points at {source} Z {z:.5f} mm. "
         return TransferResult(status=status, session_id=sid, task_id=row["task_id"],arc_path=path,
                               message=f"{focus}Globus SUCCEEDED. {path} · Task {row['task_id']}")
 
 
+class MLRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
+                            description="Completed local session ID. Leave blank when connected to Auto Focus or Globus Transfer.")
+
+
+class PointPrediction(BaseModel):
+    point: int
+    scores: list[float]
+    candidates: list[str]
+    reason: str
+
+
+class MLResult(Result):
+    session_id: str
+    model: str
+    targets: list[str]
+    points: list[PointPrediction]
+
+
+class MachineLearning(IntersectBaseCapabilityImplementation):
+    """Score the final spectrum at each measured position without any device access."""
+    intersect_sdk_capability_name = "Machine_Learning"
+
+    def __init__(self, controller, show_window=None):
+        super().__init__()
+        self.sessions = controller.data
+
+    @intersect_status()
+    def state(self) -> str:
+        """Report environment availability without starting the worker."""
+        return "Installed" if ML_PYTHON.is_file() else "Missing Machine_Learning environment"
+
+    def _predict(self, model, request):
+        try:
+            return MLResult(**predict(model, self.sessions, request.session_id))
+        except ValueError as exc:
+            raise IntersectCapabilityError(str(exc)) from None
+
+    @intersect_message()
+    def pca_svm(self, request: MLRequest) -> MLResult:
+        """Score R6G, methylene blue and adenine using the archived PCA-SVM mixture model."""
+        return self._predict("pca_svm", request)
+
+    @intersect_message()
+    def cnn(self, request: MLRequest) -> MLResult:
+        """Score the same targets using the SE-ResNet1D mixture model."""
+        return self._predict("cnn", request)
+
+    @intersect_message()
+    def transformer(self, request: MLRequest) -> MLResult:
+        """Score the same targets using the ViT-1D mixture model."""
+        return self._predict("transformer", request)
+
+
 # The installed iHub lifecycle parser registers a single capability per service.
-# Both services share one local controller and the private Raman broker.
-SERVICES = {Raman: HIERARCHY, GlobusTransfer: HIERARCHY.model_copy(update={"service": TRANSFER_SERVICE})}
+SERVICES = {Raman: HIERARCHY,
+            GlobusTransfer: HIERARCHY.model_copy(update={"service": TRANSFER_SERVICE}),
+            MachineLearning: HIERARCHY.model_copy(update={"service": ML_SERVICE})}
 
 
 def schema(implementation):

@@ -13,7 +13,7 @@ from raman.workflow import AXIS
 class ArchiveReview(unittest.TestCase):
     def test_station_trace_uses_its_own_dark(self):
         path=Path(os.environ.get("RAMAN_RECORDS",Path(__file__).resolve().parents[2]/"sessions"))
-        folder=path/os.environ.get("RAMAN_Z_RECORD", "archived_z_search")
+        folder=path/"raman_20261221_163644_e42bd017"
         if not folder.is_dir():
             self.skipTest("Set RAMAN_RECORDS to the local measurements folder.")
         dark=load_frame(folder/"dark.json")

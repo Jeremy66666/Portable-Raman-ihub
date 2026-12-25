@@ -1,6 +1,7 @@
-"""Fixed-XY continuous focus and independent point-by-point Low grid scans."""
+"""Fixed-XY focus, local per-point focusing and linked fixed-Z scans."""
 from contextlib import ExitStack
 import csv
+import hashlib
 import json
 import math
 import os
@@ -14,15 +15,15 @@ from pathlib import Path
 from .motion import (Kinesis, MotionError, SERIALS, ACTUATOR_MODEL, ACTUATOR_SERIALS,
                      COUNTS_PER_MM, LEGACY_MAX_MM, at_z_home)
 from . import calibration, focus, zero_focus
+from .linked_scan import ScanPlan
 from .spectrometer import Spectrometer
-from .devices import SPECTROMETER
 
 ROOT = Path(__file__).resolve().parents[1]
 DLL = ROOT / "vendor/raman/wrrusb2a.dll"
 MOTOR = ROOT / "vendor/motor"
 DATA = ROOT.parent / "sessions"
 AXIS = json.loads((ROOT / "raman/axis.json").read_text(encoding="utf-8"))
-ID = ("C15471", SPECTROMETER)
+ID = ("C15471", "823OK002")
 AXES = "XYZ"
 
 
@@ -176,8 +177,25 @@ class DemoSensor(DemoStage):
             math.exp(-((w-1002)/6)**2) + .8*math.exp(-((w-1580)/8)**2))) for w in AXIS]
 
 
+def _linked_dark(folder, plan, sensor):
+    """Read only the reference bound to the reviewed Auto Focus, before any move."""
+    ref = plan.reference
+    raw = (folder.parent / ref.session_id / "dark.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != ref.dark_sha256:
+        raise RuntimeError("The linked Auto Focus dark has changed.")
+    source = json.loads(raw)
+    dark = source["counts"]
+    if (source["session_id"] != ref.session_id or source["simulated"] is not False
+            or source["laser"] != "OFF" or source["integration_ms"] != plan.integration_ms
+            or source["instrument"] != sensor.info or len(dark) != len(AXIS)
+            or any(type(v) is not int or not 0 <= v < sensor.info["saturation"] for v in dark)):
+        raise RuntimeError("Auto Focus dark does not match this spectrometer and scan.")
+    sensor.link_dark(plan.integration_ms)
+    return dark, source["utc"]
+
+
 def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoint=None,
-            reviewed_home=None, profile=None, on_return=None, light=None):
+            reviewed_home=None, profile=None, on_return=None, light=None, scan_guard=None):
     """Only trusted local code supplies a Plan. No client-selected paths/devices."""
     plan.validate()
     if profile and profile["serial"] != ID[1]:
@@ -190,12 +208,15 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
     focus_count = point_count = 0
     wanted = dict(plan.origin)
     zero = isinstance(plan, zero_focus.ZeroPlan)
-    if light is not None and (not zero or simulated or hardware is not None or light.plan is not plan
+    linked = isinstance(plan, ScanPlan)
+    if light is not None and (not (zero or linked) or simulated or hardware is not None or light.plan is not plan
                               or light.folder != folder or light.cancel is not cancel):
-        raise RuntimeError("Invalid continuous Auto Focus session.")
+        raise RuntimeError("Invalid continuous acquisition session.")
+    if linked and not simulated and light is None:
+        raise RuntimeError("XY scans require a locally reviewed continuous session.")
     if zero and not simulated and hardware is None and light is None:
         raise RuntimeError("Auto Focus requires a locally reviewed continuous session.")
-    preset = plan.power if light is not None else "LOW"
+    preset = plan.power if light is not None or linked else "LOW"
     search_result = None
     trace = []
     home = {}
@@ -212,6 +233,8 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             checkpoint()
             if cancel.is_set():
                 raise InterruptedError("Cancelled. No further actions scheduled.")
+        if scan_guard is not None:
+            scan_guard()
 
     def read_position(previous=None):
         nonlocal last_position, last_feedback
@@ -227,6 +250,8 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                 raise RuntimeError(f"Z read {actual['Z']:.8f} mm outside 0–{plan.maximum:g} mm.")
         if any(abs(actual[a]-wanted[a]) > .0011 for a in AXES):
             raise RuntimeError("Position outside tolerance. Scan stopped.")
+        if linked and any(not plan.limits[a][0] <= actual[a] <= plan.limits[a][1] for a in AXES):
+            raise RuntimeError("Linked scan position outside approved limits.")
         if previous is not None and any(abs(actual[a]-previous[a])*COUNTS_PER_MM > 5.0001 for a in AXES):
             raise RuntimeError("Position changed during capture. Scan stopped.")
         if light is not None and light.worker is not None and not light.end.is_set():
@@ -239,12 +264,21 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         nonlocal operation
         operation = f"Move {axis} to {target:.5f} mm"
         wait()
+        if linked and axis not in ("X", "Y"):
+            raise RuntimeError("Fixed-Z scans allow X/Y moves only.")
         if zero and (axis != "Z" or not 0 <= target <= plan.last_target_mm):
             raise RuntimeError("Command outside the approved Z-only plan.")
         read_position()
         if abs(wanted[axis]-target) > 1e-8:
             if light is not None and light.worker is not None and not light.end.is_set():
-                stage.move(axis, target, progress=light.observe, abort=light.end)
+                progress = light.observe
+                if linked:
+                    baseline = last_feedback[0]
+                    def progress(rows):
+                        light.observe(rows, active=axis, baseline=baseline, target=target)
+                measured = stage.move(axis, target, progress=progress, abort=light.end)
+                if linked:
+                    light.arrived(axis, measured)
             else:
                 stage.move(axis, target)
             wanted[axis] = target
@@ -252,7 +286,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         read_position()
 
     def shot(phase, *, comparison=None):
-        nonlocal focus_count,point_count,operation
+        nonlocal focus_count, point_count, operation
         wait()
         position = read_position()
         if zero and position["Z"] < 0:
@@ -264,13 +298,13 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                 if light.worker is None:
                     light.observe(last_feedback[0])
             raw = light.capture(sensor, device, poll)
-            if phase == "point":
+            if light.count == plan.exposure_count:
                 light.end.set()
         else:
             raw = sensor.capture(dark=False)
         read_position(position)
         if light is None and not simulated and focus_count == 0 and point_count == 0:
-            report(message="First LOW frame received. SDK enable readback 1, then 0 after capture. Laser OFF readback verified.")
+            report(message=f"First {preset} frame received. Laser OFF readback verified.")
         if max(raw) >= sensor.info["saturation"]:
             raise RuntimeError("Spectrum saturated. Scan stopped.")
         operation = f"Evaluate {phase} spectrum at Z {position['Z']:.5f} mm"
@@ -281,27 +315,35 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         metrics = measured.summary()
         if metrics["strongest_cm_1"] is not None:
             metrics["strongest_cm_1"] += offset
+        mode = ("manual_fixed_z" if plan.manual else "linked_fixed_z") if linked else focus.MODE
         data = dict(utc=timestamp(), session_id=folder.name, phase=phase, simulated=simulated, position_mm=position,
                     score=measured.score, noise=measured.noise, counts=raw, xy_index=point_count+1,
-                    focus_mode=focus.MODE, algorithm=focus.VERSION, focus_metrics=metrics,
+                    focus_mode=mode, algorithm=focus.VERSION, focus_metrics=metrics,
                     shift_offset_cm_1=offset,
                     peaks=[dict(asdict(peak), shift=peak.shift+offset) for peak in measured.peaks])
         if light is not None:
             data.update(illumination=plan.illumination_mode, **plan.preset.metadata, integration_ms=plan.integration_ms,
                         stream_frame=light.count, sdk_enabled_during_capture=True,
                         optical_output_verified=False)
+            if linked:
+                data.update(acquired_frames=1, saved_frame=1, scan_axis=plan.axis)
+                if plan.manual:
+                    data["manual_z_mm"] = plan.sample_z
+                else:
+                    data["focus_session_id"] = plan.reference.session_id
         elif not simulated:
             data["laser_steps"] = sensor.last_steps
         if phase == "point":
-            coarse_peak, fine_peak = comparison
-            selection = search_result["fine_selection"] if zero else None
-            if zero:
-                data["fine_selection"] = selection
-            check = focus.confirmation(coarse_peak, fine_peak, measured, evidence=selection)
-            data["confirmation"] = check
-            if not check["confirmed"]:
-                save(folder/"rejected_repeat.json", data)
-                raise focus.FocusUnconfirmed("Focus unconfirmed. The independent repeat did not support the candidate.")
+            if not linked:
+                coarse_peak, fine_peak = comparison
+                selection = search_result["fine_selection"] if zero else None
+                if zero:
+                    data["fine_selection"] = selection
+                check = focus.confirmation(coarse_peak, fine_peak, measured, evidence=selection)
+                data["confirmation"] = check
+                if not check["confirmed"]:
+                    save(folder/"rejected_repeat.json", data)
+                    raise focus.FocusUnconfirmed("Focus unconfirmed. The independent repeat did not support the candidate.")
             point_count += 1
             name = f"point_{point_count:04d}.json"
         else:
@@ -330,115 +372,161 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         else:
             stage = (Kinesis(MOTOR, {"Z": (0., plan.maximum)}, cancel, locked_xy=plan.locked_xy)
                      if zero else Kinesis(MOTOR, plan.limits, cancel))
-            sensor = Spectrometer(DLL, light.stopping if light is not None else cancel.is_set)
+            stopping = light.stopping if light is not None else cancel.is_set
+            sensor = Spectrometer(DLL, stopping)
         with stage, ExitStack() as device:
             device.enter_context(sensor)
             if not simulated:
                 identity(sensor.info)
-                if light is not None and plan.integration_ms != 100:
-                    operation = "Verify Auto Focus integration with laser disabled"
+                if (light is not None or linked) and plan.integration_ms != 100:
+                    operation = ("Verify scan integration with laser disabled" if linked
+                                 else "Verify Auto Focus integration with laser disabled")
                     sensor.configure_integration(plan.integration_ms)
                 if not zero:
                     plan.validate(stage.check_ready())
-                operation = "Z Home preflight"
-                home = dict(before=reviewed_home, reviewed_start_utc=started)
-                report(message="Z Home first. Checking laser OFF and fixed X/Y before motion.")
-                wait()
-                operation = "Z Home"
-                home["start_utc"] = timestamp()
-                home["feedback"] = {}
-                rows = stage.home_for_focus(reviewed_home, sensor.verify_off, diagnostics=home["feedback"])
-                wanted["Z"] = 0.
-                home.update(finished_utc=timestamp(), after_counts={a: rows[a]["counts"] for a in AXES})
-                save(folder/"home_z.json", home)
-                report(message=f"Z Home confirmed at {rows['Z']['mm']:.6f} mm "
-                               f"({rows['Z']['counts']} counts). X and Y held. Checking laser OFF.")
-                operation = "Post-home validation"
+                if linked:
+                    operation = "Verify reviewed scan position and timing"
+                    if plan.review(stage.check_ready()) != reviewed_home:
+                        raise RuntimeError("Stage position or configuration changed after review.")
+                    if (sensor.info.get("exposure_us") != plan.integration_ms * 1000 or
+                            sensor.info.get("cycle_us") != (plan.integration_ms + 100) * 1000):
+                        raise RuntimeError(f"Detector timing differs from the reviewed {plan.integration_ms} ms scan.")
+                else:
+                    operation = "Z Home preflight"
+                    home = dict(before=reviewed_home, reviewed_start_utc=started)
+                    report(message="Z Home first. Checking laser OFF and fixed X/Y before motion.")
+                    wait()
+                    operation = "Z Home"
+                    home["start_utc"] = timestamp()
+                    home["feedback"] = {}
+                    rows = stage.home_for_focus(reviewed_home, sensor.verify_off, diagnostics=home["feedback"])
+                    wanted["Z"] = 0.
+                    home.update(finished_utc=timestamp(), after_counts={a: rows[a]["counts"] for a in AXES})
+                    save(folder/"home_z.json", home)
+                    report(message=f"Z Home confirmed at {rows['Z']['mm']:.6f} mm "
+                                   f"({rows['Z']['counts']} counts). X and Y held. Checking laser OFF.")
+                    operation = "Post-home validation"
                 wait()
                 sensor.verify_off()
-            if zero:
+            if zero or linked:
                 plan.validate(stage.check_ready())
             else:
                 plan.validate(stage.check_ready(), after_home=not simulated)
             wait()
-            operation = "Dark frame"
+            operation = "Dark reference"
             initial = read_position()
-            dark = sensor.capture(dark=True)
+            reuse = (linked and not plan.manual and not simulated
+                     and plan.reference.matches_dark(preset, plan.integration_ms))
+            if reuse:
+                dark, dark_utc = _linked_dark(folder, plan, sensor)
+            else:
+                dark = sensor.capture(dark=True)
+                dark_utc = timestamp()
             read_position(initial)
             if max(dark) >= sensor.info["saturation"]:
                 raise RuntimeError("Dark frame saturated. Acquisition stopped.")
-            save(folder/"dark.json", dict(utc=timestamp(), session_id=folder.name, counts=dark, instrument=sensor.info,
-                                          **({"integration_ms": plan.integration_ms, "laser": "OFF"} if light is not None else {}),
+            # Counts are indexed by pixel. Use the new calibrated axis for this
+            # scan's copy and leave the original reference and its time intact.
+            save(folder/"dark.json", dict(utc=dark_utc, session_id=folder.name, counts=dark, instrument=sensor.info,
+                                          **({"source_session_id": plan.reference.session_id} if reuse else {}),
+                                          **({"integration_ms": plan.integration_ms, "laser": "OFF"}
+                                             if light is not None or linked else {}),
                                           shift_cm_1=axis, calibration=profile, simulated=simulated))
+            if zero and light is not None:
+                dark_sha256 = hashlib.sha256((folder/"dark.json").read_bytes()).hexdigest()
             if not simulated:
-                report(message="Dark frame saved. Laser OFF readback confirmed before the first sample.")
-            for x,y in plan.grid():
-                wait()
-                if zero:
-                    try:
+                detail = "Reused Auto Focus dark." if reuse else "Dark frame saved."
+                report(message=detail + " Laser OFF readback confirmed before the first sample.")
+            if zero or linked:
+                try:
+                    wait()
+                    if linked:
+                        # Approach the first sample in the dark. The same SDK owner
+                        # serves the entire route, including moves between samples.
+                        for x, y in plan.grid():
+                            wait()
+                            if wanted["X"] != x:
+                                move("X", x)
+                            if wanted["Y"] != y:
+                                move("Y", y)
+                            shot("point")
+                    else:
                         search_result, coarse_peak, fine_peak = zero_focus.search(plan, move, shot, report)
                         confirmed, repeat = shot("point", comparison=(coarse_peak, fine_peak))
                         search_result.update(confirmed_z_mm=confirmed, repeat_score=repeat.score,
                                              repeat_peak_cm_1=trace[-1]["strongest_cm_1"], repeat_snr=repeat.snr,
                                              repeatability=trace[-1]["repeatability"],
                                              confirmed_score=trace[-1]["confirmed_score"])
-                    except focus.FocusUnconfirmed as outcome:
-                        focus_note = str(outcome)
-                        raise
-                    except Exception as error:
-                        scan_error = str(error) or type(error).__name__
-                        raise
-                    finally:
-                        if light is not None:
-                            # Shut down before logging. A second failure must not
-                            # erase the reason we stopped the original operation.
-                            try:
-                                light.shutdown(sensor)
-                            except Exception as failure:
-                                shutdown_error = str(failure) or type(failure).__name__
-                                if scan_error:
-                                    raise RuntimeError(f"{shutdown_error} Original failure during "
-                                                       f"{operation}: {scan_error}") from failure
-                                operation = "Auto Focus shutdown"
-                                raise
+                except focus.FocusUnconfirmed as outcome:
+                    focus_note = str(outcome)
+                    raise
+                except Exception as error:
+                    scan_error = str(error) or type(error).__name__
+                    raise
+                finally:
+                    if light is not None:
+                        # Shut down before logging. A second failure must not
+                        # erase the reason we stopped the original operation.
+                        try:
+                            light.shutdown(sensor)
+                        except Exception as failure:
+                            shutdown_error = str(failure) or type(failure).__name__
+                            if scan_error:
+                                raise RuntimeError(f"{shutdown_error} Original failure during "
+                                                   f"{operation}: {scan_error}") from failure
+                            operation = "Scan shutdown" if linked else "Auto Focus shutdown"
+                            raise
+                if linked:
+                    wait()
+                    if point_count != plan.exposure_count or (light is not None and (
+                            light.count != point_count or not light.record.get("off_verified")
+                            or not light.record.get("stop_at_final_frame"))):
+                        raise RuntimeError("Scan stopped without the full frame count and verified final OFF.")
+                    read_position()
+                else:
                     if light is not None:
                         search_result["illumination"] = light.record
+                        search_result["dark_sha256"] = dark_sha256
+                    operation = "Verify final focus position"
+                    wait()
+                    final_z = read_position()["Z"]
+                    if abs(final_z - confirmed)*COUNTS_PER_MM > 5.0001:
+                        raise RuntimeError("Z moved after the focus repeat. Check the stage.")
+                    search_result["final_z_mm"] = final_z
                     report(message=f"Focus confirmed at Z {confirmed:.5f} mm "
                                    f"(score {search_result['confirmed_score']:.1f}/100). "
-                                   f"Parking Z at {plan.clearance:.6f} mm with laser OFF.")
-                    move("Z", plan.clearance)
-                    returned = read_position()["Z"]
-                    search_result["returned_z_mm"] = returned
-                    report(message=f"Z parked at {returned:.6f} mm. X and Y fixed.")
-                    continue
-                if (x,y) != (wanted["X"],wanted["Y"]):
+                                   f"SDK OFF. Holding Z at {final_z:.5f} mm.")
+            else:
+                for x,y in plan.grid():
+                    wait()
+                    if (x,y) != (wanted["X"],wanted["Y"]):
+                        move("Z",plan.clearance)
+                        move("X",x)
+                        move("Y",y)
+                    center = plan.origin["Z"]
+                    for phase, step in (("coarse",plan.radius/2), ("fine",plan.radius/4)):
+                        samples = []
+                        for i in range(-2,3):
+                            move("Z",center+i*step)
+                            samples.append(shot(phase))
+                        index = focus.choose(samples, coarse=phase=="coarse")
+                        center, selected = samples[index]
+                        if phase == "coarse":
+                            coarse_peak = selected
+                        else:
+                            focus.check_refinement(coarse_peak, selected)
+                        # Real readback can be slightly off target. Keep the next sweep
+                        # within the bounds of the original approved search interval.
+                        if phase == "coarse":
+                            center = min(max(center,plan.origin["Z"]-step), plan.origin["Z"]+step)
+                        elif abs(center-plan.origin["Z"]) >= plan.radius-.0011:
+                            raise RuntimeError("Fine focus peak at search limit. Check the start position.")
+                    move("Z",center)
+                    shot("point", comparison=(coarse_peak, selected))
                     move("Z",plan.clearance)
-                    move("X",x)
-                    move("Y",y)
-                center = plan.origin["Z"]
-                for phase, step in (("coarse",plan.radius/2), ("fine",plan.radius/4)):
-                    samples = []
-                    for i in range(-2,3):
-                        move("Z",center+i*step)
-                        samples.append(shot(phase))
-                    index = focus.choose(samples, coarse=phase=="coarse")
-                    center, selected = samples[index]
-                    if phase == "coarse":
-                        coarse_peak = selected
-                    else:
-                        focus.check_refinement(coarse_peak, selected)
-                    # Real readback can be slightly off target. Keep the next sweep
-                    # within the bounds of the original approved search interval.
-                    if phase == "coarse":
-                        center = min(max(center,plan.origin["Z"]-step), plan.origin["Z"]+step)
-                    elif abs(center-plan.origin["Z"]) >= plan.radius-.0011:
-                        raise RuntimeError("Fine focus peak at search limit. Check the start position.")
-                move("Z",center)
-                shot("point", comparison=(coarse_peak, selected))
-                move("Z",plan.clearance)
-                report(message=f"Focus confirmed at Z {center:.5f} mm. Returned to clearance Z {plan.clearance:.5f} mm.")
+                    report(message=f"Focus confirmed at Z {center:.5f} mm. Returned to clearance Z {plan.clearance:.5f} mm.")
         wait()
-        # Use the verified return position after both devices close, never the best-focus point.
+        # Publish the actual final encoder readings after both devices close.
         if on_return is not None and not simulated and last_feedback is not None:
             on_return(*last_feedback)
         operation = "Export"
@@ -457,6 +545,8 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                  scale_source="Thorlabs APT issue 44.1 p. 36 (Z8xx nominal actuator travel)"),
              counts_per_mm=COUNTS_PER_MM, axis_source="C15471 785 nm table" + (" + silicon correction" if profile else ""),
              calibration=profile, laser="SIM" if simulated else preset,
+             **({"scan_type": plan.operation} if linked else {}),
+             **({"illumination": light.record} if linked and light is not None else {}),
              **({"home_z": home} if home else {}),
              **({"zero_search":search_result} if zero else {})))
         return search_result
@@ -465,7 +555,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                         and light.record.get("off_verified") is True and not light.marker.exists()
                         and not cancel.is_set() and not shutdown_error)
         if not simulated:
-            if light is not None:
+            if zero and light is not None:
                 coarse_saved = sum(t["phase"] == "coarse" for t in trace)
                 fine_saved = sum(t["phase"] == "fine" for t in trace)
                 repeat_saved = point_count + int((folder/"rejected_repeat.json").is_file())
@@ -495,6 +585,9 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                  "unchecked_repeat": (folder/"unchecked_repeat.json").is_file(),
                  "best_coarse_candidate": max(
                      (t for t in trace if t["phase"] == "coarse" and t["detected"]),
-                     key=lambda t: t["score"], default=None)} if light is not None else {}),
+                     key=lambda t: t["score"], default=None)} if zero and light is not None else {}),
+             **({"illumination": light.record, "point_count": point_count,
+                 "scan_error": scan_error, "shutdown_error": shutdown_error}
+                if linked and light is not None else {}),
              laser_steps=getattr(sensor, "last_steps", [])))
         raise

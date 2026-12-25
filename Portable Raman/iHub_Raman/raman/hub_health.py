@@ -6,7 +6,7 @@ from http.cookies import SimpleCookie
 import json
 import time
 
-from .capabilities import CAPABILITIES, RAMAN_SERVICE, TRANSFER_SERVICE
+from .capabilities import CAPABILITIES, RAMAN_SERVICE, TRANSFER_SERVICE, ML_SERVICE
 from .start_services import DOCKER, PROJECT_PATH, _run, local_context
 
 
@@ -15,7 +15,8 @@ BROKER_ID = 2
 SERVICE_ID = 16
 _STATION = dict(broker_id=BROKER_ID, organization="vtech", facility="pcl",
                 system="raman", subsystem="station")
-_SERVICES = {RAMAN_SERVICE: "Portable_Raman", TRANSFER_SERVICE: "Globus_Transfer"}
+_SERVICES = {RAMAN_SERVICE: "Portable_Raman", TRANSFER_SERVICE: "Globus_Transfer",
+             ML_SERVICE: "Machine_Learning"}
 _BROKER = f"brokers/{BROKER_ID}"
 _EXPECTED = dict(id=BROKER_ID, label="Portable Raman Broker",
                  project_id=PROJECT_PATH.rsplit("/", 1)[1],
@@ -81,7 +82,7 @@ class Hub:
                 continue
             if (name in ids or type(sid) is not int or sid <= 0
                     or (name == RAMAN_SERVICE and sid != SERVICE_ID)
-                    or (name == TRANSFER_SERVICE and sid == SERVICE_ID)
+                    or (name != RAMAN_SERVICE and sid == SERVICE_ID) or sid in ids.values()
                     or any(service.get(k) != v for k, v in _STATION.items())):
                 raise RuntimeError(f"Unexpected {name} service registration. Check the station and broker.")
             ids[name] = sid

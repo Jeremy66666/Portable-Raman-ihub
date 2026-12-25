@@ -2,7 +2,15 @@
 
 This overlay applies to the local PCL build of iHub 0.118.10. It changes the Launcher and the Campaign editor in the browser. The iHub server, the message broker credentials and local instrument approval remain responsible for access control.
 
-The project `00000000-0000-4000-8000-000000000001` shows the dedicated broker's `Portable_Raman` and `Globus_Transfer` capabilities under the two services `portable-raman` and `raman-globus-transfer`. The editor selects the dedicated broker when opening an empty campaign, including an empty draft originally associated with broker 1. A nonempty campaign keeps its saved association. Rebind such a file explicitly if the instrument moves. Other projects keep their existing broker choices and omit the newly dedicated broker. Generic document tools, campaign inputs and renderers stay available.
+The project `40141b93-9f9a-4925-91e1-b34b93fc10b5` presents three services at the same level. Menu labels are local to this project. Existing Campaigns keep their original routing names.
+
+| Services menu | Registered service | Capability | Endpoints |
+| --- | --- | --- | --- |
+| PORTABLE RAMAN | `portable-raman` | `Portable_Raman` | `open_controller`, `auto_focus` |
+| GLOBUS TRANSFER | `raman-globus-transfer` | `Globus_Transfer` | `globus_transfer` |
+| MACHINE LEARNING | `raman-machine-learning` | `Machine_Learning` | `pca_svm`, `cnn`, `transformer` |
+
+The editor selects the dedicated broker when opening an empty campaign, including an empty draft originally associated with broker 1. A nonempty campaign keeps its saved association. Rebind such a file explicitly if the instrument moves. Other projects keep their existing broker choices and omit the dedicated broker. Generic document tools, campaign inputs and renderers stay available.
 
 ## Choosing where to save a measurement
 
@@ -28,7 +36,7 @@ The example uses broker ID 2. Rebuild with your own dedicated numeric broker ID 
 From the parent directory, use the dedicated broker's numeric iHub ID. For ID 2 the command is
 
 ```powershell
-docker build --pull=false --build-arg BROKER_ID=2 -t pcl-ihub-ui:0.118.10-portable-raman.3 Portable_Raman_UI
+docker build --pull=false --progress=plain --build-arg BROKER_ID=2 -t pcl-ihub-ui:0.118.10-portable-raman.4 Portable_Raman_UI
 ```
 
 Keep the original image `pcl-ihub-ui:0.118.10-menu.2-meep.4892223` locally. The build checks the hashes of 3 original scripts and 8 project route files. It verifies both the Portable and PCL selection rules, tests stale blank and nonempty campaigns, parses all transformed JavaScript, checks the route references, assigns fresh asset URLs and verifies the resulting files. A mismatch stops the build. Review the overlay against the new upstream UI before changing any expected hashes.
@@ -40,7 +48,7 @@ Back up the existing Nginx template. Insert only the marked project location ins
 ## Verify a rollout
 
 1. Start the dedicated UI with `docker compose up -d --wait` here. Leave the original ihub-ui and the PCL image in place. Refresh open browser tabs after deployment.
-2. Open the private project. Check that **Browse capabilities** lists **Portable_Raman** and **Globus_Transfer**. Confirm the broker shown in a new Campaign is **Portable Raman Broker**. Inside a task group, use **+** and confirm the two services are **PORTABLE RAMAN** and **RAMAN GLOBUS TRANSFER**.
+2. Open the private project. Check that **Browse capabilities** lists the three capabilities above. Confirm the broker shown in a new Campaign is **Portable Raman Broker**. Inside a task group, use **+** to check the three service labels, then open **MACHINE LEARNING** and verify all three endpoints.
 3. Open the original PCL project and verify the original EBL and ALD entries and the original broker remain available.
 4. Run **00 Open Raman Controller** to verify the connection. Run **01 Auto Focus**, check for **Save locally only** and cancel locally. Run **02 Globus Transfer** with a blank session ID to check the local picker without sending files. Close the picker and run **03 Auto Focus and Transfer**. Verify that the settings show **Save locally + VT ARC folder on success** while Globus waits. Cancel locally to keep the instrument idle. Cancellation ends the focus request without uploading.
 

@@ -1,16 +1,16 @@
 {
-  "id": "80227d83-bbc4-4ee7-a213-a1f59494ed2e",
-  "run_id": "a9c09b2f-924b-4ad9-aafa-60cace9f7e2a",
+  "id": "6395a794-c32d-41ee-a596-455d71d7754e",
+  "run_id": "d3cf3569-4f63-4223-8d91-a4c2e58e19fc",
   "name": "01 Auto Focus",
   "user": "system",
   "description": "Open Auto Focus for local saving only. Review and confirm on the instrument PC.",
   "selected_broker_id": "2",
   "task_groups": [
     {
-      "id": "2ec16c57-d7c3-4dac-aeee-abc8428d7094",
+      "id": "0db8a1a3-8f48-4284-8119-b2da5c6d278e",
       "tasks": [
         {
-          "id": "8e831913-1b9d-4483-a777-dec2bf580075",
+          "id": "e0d975b5-f0a2-489c-a91b-bfa8241012b5",
           "hierarchy": "capability",
           "capability": "Portable_Raman",
           "operation_id": "auto_focus",
@@ -28,7 +28,7 @@
             "created_at": "2026-12-21T17:50:48.114760",
             "broker_id": 2,
             "service_id": 16,
-            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "last_lifecycle_message": "2026-12-23T22:47:29.185518",
             "lifecycle_error": null,
             "lifecycle_error_at": null,
             "endpoints_schema": {
@@ -315,7 +315,7 @@
               }
             },
             "id": 36000,
-            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+            "lifecycle_last_updated": "2026-12-23T22:47:29.207427"
           },
           "endpoint_channel": {
             "publish": {
@@ -347,12 +347,12 @@
           }
         },
         {
-          "id": "95154f72-4d1d-4603-b20f-ef1efbb42751",
+          "id": "1c64d4ca-86cf-4c5e-b6e5-e90d7178183c",
           "hierarchy": "renderer",
           "capability": "Renderer",
           "operation_id": "text-renderer",
           "task_dependencies": [
-            "8e831913-1b9d-4483-a777-dec2bf580075"
+            "e0d975b5-f0a2-489c-a91b-bfa8241012b5"
           ],
           "event_name": null,
           "input": null,
@@ -367,7 +367,7 @@
             "__visualization_config": {
               "input_mappings": {
                 "text": {
-                  "sourceNodeId": "8e831913-1b9d-4483-a777-dec2bf580075",
+                  "sourceNodeId": "e0d975b5-f0a2-489c-a91b-bfa8241012b5",
                   "sourcePath": "message"
                 }
               }
@@ -379,9 +379,9 @@
       "objectives": [],
       "ui_edges": [
         {
-          "id": "7362832e-e40d-4335-8671-eb6c8b5ebda1",
-          "source": "8e831913-1b9d-4483-a777-dec2bf580075",
-          "target": "95154f72-4d1d-4603-b20f-ef1efbb42751",
+          "id": "f2cc9d26-afe0-4a89-8271-e2fd71226239",
+          "source": "e0d975b5-f0a2-489c-a91b-bfa8241012b5",
+          "target": "1c64d4ca-86cf-4c5e-b6e5-e90d7178183c",
           "sourceHandle": "output-right",
           "targetHandle": "input-left",
           "data": {

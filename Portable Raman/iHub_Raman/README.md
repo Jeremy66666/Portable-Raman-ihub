@@ -1,26 +1,37 @@
-# Portable Raman with iHub
+# PCL Portable Raman with iHub
 
-See the [installation guide](../../README.md) before using this guide. The example URLs use a placeholder project ID.
-
-Double-click `D:\Portable Raman\Start Portable Raman.cmd` on the instrument computer. The [iHub project](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001) opens with the station running in the background. Under **Project Files**, double-click a campaign, then click **Run campaign** once. Opening the file alone loads the workflow. Leave the inputs blank for a new run. Only **02 Globus Transfer** needs a session ID to send an earlier measurement directly.
+Double-click `D:\Portable Raman\Start Portable Raman.cmd` on the instrument computer. The [iHub project](http://localhost:8080/hub/project/40141b93-9f9a-4925-91e1-b34b93fc10b5) opens with the station running in the background. Under **Project Files**, double-click a campaign, then click **Run campaign** once. Opening the file alone loads the workflow. Leave the inputs blank for a new run. Only **02 Globus Transfer** needs a session ID to send an earlier measurement directly.
 
 | Campaign | Operation | Effect on the instrument PC |
 | --- | --- | --- |
-| [00 Open Raman Controller](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001/00%20Open%20Raman%20Controller.icmp) | `open_controller` | Shows or restores the **Laser + RamanAutofocus Controller** window. |
-| [01 Auto Focus](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001/01%20Auto%20Focus.icmp) | `auto_focus` | Opens the controller's [Auto Focus settings](#auto-focus-with-fixed-x-and-y) directly. Use **Check USB** in the dialog before reviewing the search. |
-| [02 Globus Transfer](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001/02%20Globus%20Transfer.icmp) | `globus_transfer` | Choose saved measurements locally or enter one exact `session_id` in the node to queue a transfer to VT ARC. |
-| [03 Auto Focus and Transfer](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001/03%20Auto%20Focus%20and%20Transfer.icmp) | `auto_focus` → `globus_transfer` | Save locally and send the folder to VT ARC after successful completion. |
+| [00 Open Raman Controller](http://localhost:8080/hub/project/40141b93-9f9a-4925-91e1-b34b93fc10b5/00%20Open%20Raman%20Controller.icmp) | `open_controller` | Shows or restores the **Laser + RamanAutofocus Controller** window. |
+| [01 Auto Focus](http://localhost:8080/hub/project/40141b93-9f9a-4925-91e1-b34b93fc10b5/01%20Auto%20Focus.icmp) | `auto_focus` | Opens the controller's [Auto Focus settings](#auto-focus-with-fixed-x-and-y) directly. Use **Check USB** in the dialog before reviewing the search. |
+| [02 Globus Transfer](http://localhost:8080/hub/project/40141b93-9f9a-4925-91e1-b34b93fc10b5/02%20Globus%20Transfer.icmp) | `globus_transfer` | Choose saved measurements locally or enter one exact `session_id` in the node to queue a transfer to VT ARC. |
+| [03 Auto Focus and Transfer](http://localhost:8080/hub/project/40141b93-9f9a-4925-91e1-b34b93fc10b5/03%20Auto%20Focus%20and%20Transfer.icmp) | `auto_focus` → `globus_transfer` | Save locally and send the folder to VT ARC after successful completion. |
 
 **Auto Focus** stays active in iHub while you review the settings and while the instrument runs. Opening settings leaves USB idle. Use the local controller to check USB, approve and start a run, monitor progress or request **Stop**. Opening the standalone Globus picker completes the picker request without sending files.
 
-The Windows controller owns the USB devices. The [portable_Raman project](http://localhost:8080/hub/project/00000000-0000-4000-8000-000000000001) uses **Portable Raman Broker** (ID 2). **iHub broker · Connected** indicates the Windows service has connected to its dedicated RabbitMQ endpoint at `127.0.0.1:5673`. The project has its own campaign orchestrator. Bind the example campaigns to your local service and use the copies in the dedicated project.
+The Windows controller owns the USB devices. The [portable_Raman project](http://localhost:8080/hub/project/40141b93-9f9a-4925-91e1-b34b93fc10b5) uses **Portable Raman Broker** (ID 2). **iHub broker · Connected** indicates the Windows service has connected to its dedicated RabbitMQ endpoint at `127.0.0.1:5673`. The project has its own campaign orchestrator. The campaigns are configured for this dedicated project.
 
-Under **+ → Services**, choose **PORTABLE RAMAN → Portable_Raman** for `open_controller` and `auto_focus`. Choose **RAMAN GLOBUS TRANSFER → Globus_Transfer** for `globus_transfer`. Both services use the dedicated Raman broker and the same desktop controller.
+Under **+ → Services**, choose **PORTABLE RAMAN → Portable_Raman** for `open_controller`, `calibration`, `auto_focus`, `line_scan` and `grid_scan`, **GLOBUS TRANSFER → Globus_Transfer** for `globus_transfer`, or **MACHINE LEARNING → Machine_Learning** for `pca_svm`, `cnn` and `transformer`.
+
+### Scan after Auto Focus
+
+For a single silicon plane, connect **Auto Focus → Calibration → Line Scan or Grid Scan → Globus Transfer → Text**. Use direct dependency edges in one task group. Leave the ID fields blank. Connect the final node's `message` to Text.
+
+1. **Auto Focus** saves the search locally. After the repeat passes, the station verifies shutdown and leaves Z at the confirmed focus. **Calibration** uses that repeat and its dark without another exposure or move. Review the silicon peak and choose **Apply...** to continue. A weak peak leaves Apply disabled. The correction applies to subsequent spectra. The saved focus spectra stay unchanged.
+2. Keep the same silicon sample and focal plane throughout. The station checks the focus session and applied calibration before the scan. A restart, unrelated calibration, intervening acquisition or move invalidates that focus. For a separate silicon reference and sample, templates **04** and **05** still use **Calibration → Auto Focus → Scan**. Supply an already focused stationary reference or an eligible Viewer CSV, then focus the sample. Without Calibration the active profile or nominal scale applies.
+3. Choose **Power** (Low, Medium or High) and **Integration** (100–10000 whole ms per frame). Each new scan starts at Low and 100 ms. With the same power and integration as Auto Focus the scan reuses its verified dark counts by pixel. The local copy in `dark.json` records the original time and `source_session_id` with the current calibrated axis. A change in power or integration calls for one new dark before the scan. The window shows which applies.
+4. Enter **Start X** and **Start Y** in absolute mm, even when homed at zero. A blank start uses that axis's current coordinate. X and Y default to 0–24 mm unless narrower bounds are configured. The allowed travel must cover the approach and all samples. For **Line**, choose X or Y and a signed step. Both axes can move to the start, then the other axis stays fixed. Ten positions at 0.05 mm span 0.45 mm. **Grid** covers 10 × 10 points, reversing X on alternate rows. The minimum step magnitude is 0.003 mm. Leave margin for positioning and backlash, including at the first X when the grid returns.
+5. Select **Check USB**. Review the complete path at the confirmed Z. The first approach is dark. One continuous interval covers all 10 line or 100 grid points, including XY moves and settling. Each station acquires one frame after arrival. Integration is detector time only. Approve this mode locally only when the SOP covers illuminated travel and the full dose, enclosure, interlocks and clearance have been checked. **Stop**, **Laser OFF** or **Esc** ends the run.
+6. **Globus Transfer** is optional. Connect it after the scan to transfer only its completed folder, including the source focus session ID, confirmed Z, calibration, dark, point spectra and CSV. Without that connection the data stay local. Incomplete acquisitions cannot feed the linked transfer.
+
+For [Machine Learning](../Machine_Learning/README.md), supply the folder name of a completed local Auto Focus, 1D or Grid session as `session_id`. Alternatively, draw a direct edge from Auto Focus or Globus Transfer in the same task group and leave the ID blank. Multiple models may share that output. Connect each model's `message` to a Text renderer. Inference reads the saved final point spectra and matching dark reference on this PC. It never triggers a measurement or transfer. Scores indicate model predictions only.
 
 **Auto Focus → Globus Transfer → Text.** Use **03 Auto Focus and Transfer** or connect Auto Focus directly to Globus Transfer in one task group. Leave `focus_id` and `session_id` blank. Map the transfer node's `message` to Text.
 
 1. Check for **Save locally + VT ARC folder on success** in the local settings. A standalone Auto Focus or the desktop button shows **Save locally only**.
-2. Globus waits for a confirmed repeat, successful SDK shutdown checks, Z parking and local export. The dedicated orchestrator passes the completed session ID to the linked transfer. A cancelled, unconfirmed or failed search cannot trigger that transfer.
+2. Globus waits for a confirmed repeat, successful SDK shutdown checks, a final focus position check and local export. The dedicated orchestrator passes the completed session ID to the linked transfer. A cancelled, unconfirmed or failed search cannot trigger that transfer.
 3. After [delivery verification](#globus-transfer-and-recovery), **Text → Preview** shows the confirmed Z in mm, **Globus SUCCEEDED**, the VT ARC folder and the task ID.
 
 A live scan moves the stages and switches on an invisible 785 nm laser. The [Hamamatsu C15471 data sheet](https://www.hamamatsu.com/content/dam/hamamatsu-photonics/sites/documents/99_SALES_LIBRARY/ssd/c15471_kacc1297e.pdf) identifies the module as Class 3B and explains the need for external safety measures. A trained operator must verify the enclosure, interlocks, laser protection, clearance and emergency stop under the lab procedure before a live run. Stay at the instrument. Software readback alone cannot establish that the beam is off.
@@ -58,7 +69,7 @@ From a command prompt in this folder, use `"Stop Portable Raman.cmd" check` to i
 
 ### Manual laser control
 
-**Power** applies to manual operation started with **Laser ON** at the current position. Selecting a different preset shows **Power changed · Capture Dark** on the existing button. This reminder sends no USB command. Use the same integration for the dark frame. The reminder clears after capture or an automatic power reset. A standalone dark frame is saved separately and manual spectra remain raw. The selector starts at Low and locks during checks and acquisition. Switching windows or cancelling preparation preserves the selection. An actual manual shutdown or laser fault resets it to Low. **Auto Focus** has its own power and integration settings. Grid and line scans stay at Low.
+**Power** applies to manual operation started with **Laser ON** at the current position. Selecting a different preset shows **Power changed · Capture Dark** on the existing button. This reminder sends no USB command. Use the same integration for the dark frame. The reminder clears after capture or an automatic power reset. A standalone dark frame is saved separately and manual spectra remain raw. The selector starts at Low and locks during checks and acquisition. Switching windows or cancelling preparation preserves the selection. An actual manual shutdown or laser fault resets it to Low. **Auto Focus** and [linked scans](#scan-after-auto-focus) each have independent power and integration settings.
 
 | Preset | SDK code | Typical output | Specified range at 25 °C |
 | --- | ---: | ---: | ---: |
@@ -115,7 +126,7 @@ The calculation follows the RamanSpectrumViewer instruction manual, sections 8-1
 
 The reference checks are local quality criteria. They include a 460–580 cm⁻¹ nominal window, signal-to-noise ratio of at least 12, a resolved width of 4–22 cm⁻¹ and R² of at least 0.90 for Lorentzian calibration. They require validation on the installed instrument. Passing these checks alone cannot identify the reference material.
 
-Settings are stored by instrument serial number in `Portable_Raman_Config/calibration.json` with UTC time, method, source, measured peak, offset and effective wavelength. A self-contained local reference is saved in `sessions/calibration/<session_id>/reference.json`. A running scan locks calibration changes. Only the local controller provides calibration controls.
+Settings are stored by instrument serial number in `Portable_Raman_Config/calibration.json` with UTC time, method, source, measured peak, offset and effective wavelength. A self-contained local reference is saved in `sessions/calibration/<session_id>/reference.json`. A running or armed scan locks calibration changes. Only the local controller provides calibration controls.
 
 ### Reviewing spectra
 
@@ -149,15 +160,15 @@ Nonblocking software indicators and unset travel bounds appear in Scan Setup and
 
 The original Qt launcher used the worker in `Source/RamanAutofocus/RamanAutofocus/RamanAutofocusTest.cpp`. This station uses the same Kinesis DLLs and completion messages for Home (2, 0) and absolute positioning (2, 1). After Home it waits 500 ms before checking that the encoder is stable. It never retries Home automatically. The old 2D routine moved Z to 20 mm and returned to a fixed 4 mm working height after sampling. Those commands do not establish a focus position or clearance for an installed sample.
 
-**Verify the actuator labels, mounting and travel.** The KCH301 provides a shared USB and power connection for three KDC101 controllers. This configuration expects Z825B actuators. The station uses the [Z8xx nominal conversion](https://www.thorlabs.com/Software/Motion%20Control/APT_Communications_Protocol.pdf#page=36) of 34,554.96 counts per mm of actuator travel. The old Qt software used 34,700. Do not reuse a saved Qt coordinate without checking it. This conversion describes the actuator, and the installed geometry determines the resulting sample displacement. Inspect the mount and clearances on site. The original controller settings did not provide a reliable SDK scale or travel envelope.
+**Verify the actuator labels, mounting and travel.** The KCH301 provides a shared USB and power connection for three KDC101 controllers. The cable labels identify Z825B actuators. The station uses the [Z8xx nominal conversion](https://www.thorlabs.com/Software/Motion%20Control/APT_Communications_Protocol.pdf#page=36) of 34,554.96 counts per mm of actuator travel. The old Qt software used 34,700. Do not reuse a saved Qt coordinate without checking it. This conversion describes the actuator, and the installed geometry determines the resulting sample displacement. Inspect the mount and clearances on site. The original controller settings did not provide a reliable SDK scale or travel envelope.
 
-| Axis | KDC101 configuration key | Z825B cable label key |
+| Axis | KDC101 USB serial | Expected Z825B cable serial |
 | --- | --- | --- |
-| X | axes.X | actuators.X |
-| Y | axes.Y | actuators.Y |
-| Z | axes.Z | actuators.Z |
+| X | 27266528 | 174727 |
+| Y | 27266445 | 174729 |
+| Z | 27266446 | 174849 |
 
-Configure these keys in `devices.local.json`. The USB connection verifies controller serials. Actuator labels are optional metadata entered by the operator. Recheck the physical pairing after any cable or hardware change. The application never loads a controller profile, resets a switch, or writes limit parameters. An active switch at zero needs on-site review before further use.
+The USB connection verifies controller serials. The actuator serials are transcribed from labels. Recheck the physical pairing after any cable or hardware change. The application never loads a controller profile, resets a switch, or writes limit parameters. An active switch at zero needs on-site review before further use.
 
 The controller automatically checks USB for **Home X/Y/Z**, **Home XYZ**, **Manual Move**, the **Auto Focus** toolbar button, line and grid scans, **Arm Laser**, **Capture Dark** and reference capture. If you open Auto Focus from iHub, select **Check USB** in the dialog. Motion and scan requests use the status bar for local approval. The station uses the new readings and still validates the approved operation on the hardware connection. Stop or cancel during a check to discard the pending review. A successful motion publishes the measured positions of all three axes. After a scan this includes the return to zero or clearance. A check never repeats a motor command or clears a shutdown fault.
 
@@ -188,16 +199,16 @@ Verify shutdown at the instrument before checking USB. Both routes use the same 
 - From iHub, run **01 Auto Focus** and select **Check USB** in the dialog. A newly opened dialog requires fresh readings even if the controller recently checked USB.
 - From the controller toolbar, select **Auto Focus**. The controller checks USB before opening the dialog.
 
-If the readings expire after five minutes, select **Check USB** again in the dialog. X and Y remain locked to the measured encoder positions throughout homing, the search and parking.
+If the readings expire after five minutes, select **Check USB** again in the dialog. X and Y remain locked to the measured encoder positions throughout homing, the search and final Z verification.
 
-1. **Home Z first** applies to every live autofocus run. Review the full homing path separately. The physical switch can lie beyond the scan limits. A line or grid homes once at the start of the job. **Capture Dark** and manual moves never initiate a Z Home.
+1. **Home Z first** applies to every live autofocus run. Review the full homing path separately. The physical switch can lie beyond the scan limits. Fixed-height line and grid scans never home Z. **Capture Dark** and manual moves never initiate a Z Home.
 2. Check the readings. X and Y must be homed. All axes must be stationary, enabled and clear of active limits. Review the Z settings, initial position, path to the switch, and safe return to zero on site. The **Safe Z stop** applies after Z Home. For example, a stationary Z near 3 mm can be reviewed for a 2.5 mm search if the full path to the Home switch and back to zero is clear. The pre-Home reading must meet the station's own bounds and match the reviewed encoder count exactly before motion. It never extends the search range. An unreferenced Z reading cannot establish physical clearance. The station requires zero Z backlash compensation for this mode.
 3. Choose **Power** (Low, Medium or High) and **Integration** (100–10000 whole milliseconds per detector frame). Each new dialog starts at Low and 100 ms, independent of the manual controls. Enter **First sample** (0 to sample at home) and the **Safe Z stop** verified for this assembly. The stop starts blank. Keep a margin for positioning error and stopping distance. Choose a **Coarse step** of 0.02–0.10 mm. A step wider than the detectable focus region can miss the line. The program fits 4–500 intervals inside the requested range. The final target is one positioning tolerance (35 counts, about 0.00101 mm) below the last permitted encoder count. Earlier coarse targets do not change. For example, a 3 mm stop gives a last target of 2.99896 mm. The reviewed stop remains the hard limit on feedback. This allowance does not replace the physical clearance margin.
 4. Select **Review live search...** and check the preset, integration, Z range, step and frame budget in the controller footer. A 0.1–10 mm interval with a 0.04 mm nominal step uses one dark frame and up to 261 light frames (249 coarse, 11 fine and one repeat). The selected preset covers the whole search, including repositioning between frames. The detector integration time does not limit laser duration.
 5. Confirm enclosure of the full beam path and reflections, working interlocks and independent shutdown for illuminated Z travel. Complete the laser SOP checks at the instrument. Only then select **SOP verified · Start Auto Focus** with the reviewed preset and integration in the footer to start Z Home and the search. Stay at the station.
-6. **Focus curve** shows the selected signal versus Z. The search records the first detection and compares the entire coarse sweep. It refines the strongest interior response between its neighbors. A candidate supported by the adjacent spectra still requires one independent measurement at that Z. Only a confirmed result and clean shutdown permit the move to the displayed Z park position. A search never extends the approved range. A failed or cancelled scan may stop away from zero. Inspect the station before any further motion.
+6. **Focus curve** shows the selected signal versus Z. The search records the first detection and compares the entire coarse sweep. It refines the strongest interior response between its neighbors. A candidate supported by the adjacent spectra still requires one independent measurement at that Z. The station verifies shutdown and checks the final Z against the repeat position. A search never extends the approved range. A failed or cancelled scan may stop away from zero. Inspect the station before any further motion.
 
-**Illumination sequence.** Home Z, capture the dark reference and reach the first sample with the laser disabled. A single supervised stream starts there. The software watchdog allows 30 seconds plus 2.9 seconds and the integration time per planned light frame, rounded up to whole seconds. Plans above the original 1569-second maximum are rejected before motion. After Medium or High, the station also checks the return to Low while disabled. This bounds the software request and cannot guarantee physical shutdown or establish a safe dose. Approve only if the full interval is acceptable for the sample and the installation. Only a fresh stationary frame at a verified position enters the score. The same stream covers the coarse sweep, the fine sweep and the final repeat. During a search the Laser Control heading shows the SDK state. For the last planned Auto Focus frame, the SDK adapter stops acquisition and requests OFF before sending the spectrum to Python. The stream also requests OFF on failure, cancellation or loss of supervision. The station checks for two disabled readings before buffer release and one afterwards. A clean final frame has a separate end-of-stream report. If shutdown fails, the local record keeps any validated repeat evidence separately from the fault. An unchecked frame in `unchecked_repeat.json` is diagnostic only. It checks the shutdown response and releases the spectrometer before any automatic return. No automatic restart is attempted. A shutdown fault requires local recovery through **Verify OFF**.
+**Illumination sequence.** Home Z, capture the dark reference and reach the first sample with the laser disabled. A single supervised stream starts there. The software watchdog allows 30 seconds plus 2.9 seconds and the integration time per planned light frame, rounded up to whole seconds. Plans above the original 1569-second maximum are rejected before motion. After Medium or High, the station also checks the return to Low while disabled. This bounds the software request and cannot guarantee physical shutdown or establish a safe dose. Approve only if the full interval is acceptable for the sample and the installation. Only a fresh stationary frame at a verified position enters the score. The same stream covers the coarse sweep, the fine sweep and the final repeat. During a search the Laser Control heading shows the SDK state. For the last planned Auto Focus frame, the SDK adapter stops acquisition and requests OFF before sending the spectrum to Python. The stream also requests OFF on failure, cancellation or loss of supervision. The station checks for two disabled readings before buffer release and one afterwards. A clean final frame has a separate end-of-stream report. If shutdown fails, the local record keeps any validated repeat evidence separately from the fault. An unchecked frame in `unchecked_repeat.json` is diagnostic only. It checks the shutdown response and releases the spectrometer before completing the search. No automatic restart is attempted. A shutdown fault requires local recovery through **Verify OFF**.
 
 **Auto Focus shutdown.** After a normal final frame, the controller immediately sends two absolute OFF commands in sequence. Both must succeed. The first enable query begins at least 80 ms after the first acknowledgement. Two OFF readings before buffer release and two afterwards must agree. The controller records `second_off_ack_ms`, `first_off_query_ms`, `first_off_reply_ms` and `off_recheck_reply_ms` relative to the first acknowledgement. The 80 ms setting is a software interval. It delays detection of a persistent ON state, and the two writes cannot establish which one took effect. Neither the interval nor the enable bit measures optical output.
 
@@ -207,7 +218,17 @@ After on-site **Verify OFF**, a completed independent repeat with only an initia
 
 The station checks SDK laser disable before and after Home. It records the verified Z home readings and fixed X/Y positions in `home_z.json` and embeds the home record in the run result. A completed search saves `z_search.csv` and `completion.json`. The confirmed Z is stored in `zero_search.confirmed_z_mm`. The return position is separate. Only linked, completed searches upload automatically.
 
-## Plan a centered grid or line scan
+## Fixed-height 1D Scan and Grid Scan
+
+1. Select **X axis** or **Y axis** and click **1D Scan**, or click **Grid Scan**. The controller checks USB and reads the referenced axes. Both scans hold the starting Z without homing, retraction or refocusing.
+2. Choose power, integration time and signed steps for a ten-point line or a 10 × 10 grid. Blank X and Y starts use the measured positions. Starting at Y = 2 mm with a +0.05 mm step ends at 2.45 mm after nine steps.
+3. X and Y travel limits default to 0–24 mm. The scan dialog uses the station's X/Y limits when set. Set narrower travel in Scan Setup if needed. Check clearance for the approach and the whole route at this Z. Review the path, sample flatness and dose before approving.
+
+Standalone scans acquire a dark reference and save locally. An independent iHub **line_scan** or **grid_scan** uses the current Z. A scan connected to Auto Focus verifies that the stage is still at the confirmed focus. Connect **Globus Transfer** for upload.
+
+Fixed-height scans share the Auto Focus stream. The first sample starts the interval. The detector captures one frame per stationary point and the laser stays enabled between points. The status bar requires local approval for each route. Review the timeout in the scan settings. It is a software limit and cannot establish safe dose or physical shutdown. On the final frame the SDK adapter issues the paired OFF commands, waits at least 80 ms from the first acknowledgement before querying and verifies four OFF readings. The interval, readbacks and frame count are recorded in `illumination.json`. Stop and acquisition errors request immediate shutdown. An ON reply during shutdown blocks the run even if a later retry reads OFF. The separate per-point refocus options retain their stationary single-frame cycles.
+
+## Plan a centered grid or line with per-point autofocus
 
 1. Use the controls above to position the assembly at the first XY point near the estimated Z focus.
 2. The scan request refreshes USB automatically. All axes must be homed, enabled, stationary and clear of limits. The approved Z center is retained through the initial Z Home. The Z interval must include zero and the entire approach to the first focus position. If that path is unsafe, do not approve the scan.
@@ -221,12 +242,12 @@ The station checks SDK laser disable before and after Home. It records the verif
 | Z radius | Half-width of the search around the initial Z estimate, 0.016–1 mm. Verify both extremes at every XY point. |
 | Clearance Z | Absolute Z position farther from the sample, used after each point and during lateral travel. It must lie outside the focus window. Check the retraction direction physically. |
 
-## Start a grid or line scan at the controller
+## Per-point autofocus options in Scan Setup
 
 Verify motion, laser protection, interlocks, emergency stop and transfer destination on site before starting either scan. Review the travel and confirm the plan in the controller's status bar.
 
-- For a 2D grid, select **Grid Scan**. The controller focuses at every XY point.
-- For a line, choose **Y axis** or **X axis**, then **1D Scan**. The other lateral axis stays fixed. Each point still includes a Z search and a return to clearance.
+- For a separate Z search at each point on a grid, open **Scan Setup...**, fill in the settings and choose **Review Grid + per-point AF...**.
+- For a separate Z search at each point on a line, select the axis, open **Scan Setup...**, fill in the settings and choose **Review 1D + per-point AF...**.
 
 ### During a run
 
@@ -238,7 +259,7 @@ The local controller reports `SAVED_LOCAL` when it finishes a local run. In a li
 | **Integration** | Manual measurement and standalone dark frames, 100 to 10,000 ms per frame. |
 | **Arm Laser** | Confirm on-site safety checks and run the read-only preflight for one manual start. |
 | **Laser ON / Laser OFF** | Click once to request the selected operation. Verify physical shutdown at the instrument. |
-| **Grid / 1D: Low** | Grid and line scans use the fixed Low preset, 100 ms integration and a 200 ms cycle. They enable and disable separately for each light frame. |
+| **Grid Scan and 1D Scan** | Choose power and integration in the scan window. The separate per-point autofocus options under Scan Setup use Low and 100 ms. |
 | **Pause / Resume** | Available for Grid Scan and 1D Scan. For Auto Focus use **Laser OFF**, **Esc** or **Stop** to end the run. Hiding or closing the station also cancels Auto Focus. Pause waits for the current operation to finish. Verify clearance, position and laser protection on site before selecting **Path clear · Resume**. |
 | **Stop** | Request cancellation at the controller. Verify actual motion and laser status at the instrument. A submitted Globus transfer continues independently. |
 | **Home XYZ** | Home X, then Y, then Z with the laser disabled. Verify the order and full paths first. |
@@ -246,7 +267,7 @@ The local controller reports `SAVED_LOCAL` when it finishes a local run. In a li
 | **Single Scan** | Save one fresh stationary spectrum locally without changing Monitor. The laser remains enabled. |
 | **Auto Plot** | Follow or freeze the display during automated scans. Manual frames always display. |
 | **Redraw** | Redraw the latest available spectrum without taking another exposure. Use the mouse wheel to zoom and double-click to reset. |
-| **Capture Dark** | Shield the optical path under the lab procedure before selecting **Capture Dark**. Capture follows a successful USB check without another prompt. Saves a separate laser-off spectrum under `sessions\dark_frames` without moving the stages or uploading. Each scan takes its own dark frame. |
+| **Capture Dark** | Shield the optical path under the lab procedure before selecting **Capture Dark**. Capture follows a successful USB check without another prompt. Saves a separate laser-off spectrum under `sessions\dark_frames` without moving the stages or uploading. Linked scans can reuse the Auto Focus dark. |
 | **Analyze Latest** | Summarize local peaks in the latest spectrum. This does not run a CNN or identify the material. |
 | **Open Data** and **Open Spectrum...** | Browse local measurements or load a saved spectrum for review. |
 
@@ -254,7 +275,7 @@ The local controller reports `SAVED_LOCAL` when it finishes a local run. In a li
 
 **Laser command diagnostics**
 
-The station verifies the selected preset before enabling the laser and checks it again after enabling. For a grid or line exposure, the station requests OFF as soon as a frame is received or the attempt fails. Auto Focus uses a single shutdown sequence for the entire interval. It checks the enable bit after stopping acquisition and after releasing the buffer. Each failed check invalidates the shot, even if cleanup later reports OFF. The first error is retained separately from shutdown errors. See `incomplete.json` for the operation, last verified position and `laser_steps` in milliseconds for the last SDK request. For interrupted Auto Focus runs, `scan_error` and `shutdown_error` preserve both failures. `illumination.off_history` groups enable readings by OFF command. An ON reading after OFF keeps the station locked even when the retry reports OFF. When the initial readback is ON and the retry returns OFF, the controller displays the recorded timings relative to the first accepted OFF command. The total includes later checks during preset and timing restoration. These timestamps indicate when the SDK calls returned. They cannot establish when optical emission ended. If a validated independent repeat preceded the fault, the controller and the iHub failure message also report its Z and SNR. This local measurement does not mark the Campaign successful or schedule a transfer. The full trace stays in the session record. Keep the beam enclosed and use the hardware shutdown procedure immediately if shutdown is uncertain. Timeouts and other faults still display errors. An interrupted search never authorizes return travel or upload. Its best coarse candidate is provisional until refinement and a repeat succeed. The enable bit reports the module setting. A spectrum or a power measurement is needed to assess the optical signal. A saved dark frame alone cannot establish emission. After a fault, follow the lab shutdown procedure. Resolve the fault on site and complete **Verify OFF** if shown, or **Check USB**, before considering further motion.
+Auto Focus and fixed-height scans verify the selected preset, enable the laser, reapply the same preset and check power and enable status. Each run uses a single shutdown sequence at its final frame or on interruption. It checks the enable bit after stopping acquisition and after releasing the buffer. Each failed check invalidates the shot, even if cleanup later reports OFF. The first error is retained separately from shutdown errors. See `incomplete.json` for the operation, last verified position and `laser_steps` in milliseconds for the last SDK request. For interrupted Auto Focus and fixed-height scans, `scan_error` and `shutdown_error` preserve both failures. `illumination.off_history` groups enable readings by OFF command. An ON reading after OFF keeps the station locked even when the retry reports OFF. When the initial readback is ON and the retry returns OFF, the controller displays the recorded timings relative to the first accepted OFF command. The total includes later checks during preset and timing restoration. These timestamps indicate when the SDK calls returned. They cannot establish when optical emission ended. If a validated independent repeat preceded the fault, the controller and the iHub failure message also report its Z and SNR. This local measurement does not mark the Campaign successful or schedule a transfer. The full trace stays in the session record. Keep the beam enclosed and use the hardware shutdown procedure immediately if shutdown is uncertain. Timeouts and other faults still display errors. An interrupted search never authorizes return travel or upload. Its best coarse candidate is provisional until refinement and a repeat succeed. The enable bit reports the module setting. A spectrum or a power measurement is needed to assess the optical signal. A saved dark frame alone cannot establish emission. After a fault, follow the lab shutdown procedure. Resolve the fault on site and complete **Verify OFF** if shown, or **Check USB**, before considering further motion.
 
 ## How autofocus and saving work
 
@@ -273,7 +294,7 @@ The station verifies the selected preset before enabling the laser and checks it
 
 With clean shutdown, insufficient spectral evidence produces **Focus unconfirmed**. The station keeps the local data and records the reason in `incomplete.json` without an automatic return or upload. Inspect the position before any further motion. A rejected repeat is saved separately in `rejected_repeat.json`. The `fine_selection` field records the rule and neighbor measurements when a candidate advances to the repeat.
 
-**After the search.** Auto Focus parks Z with the laser off at +35 encoder counts (about 0.001013 mm). This leaves the existing positioning tolerance above the lower limit, just as the upper target leaves room below the maximum. A first sample at zero uses the original Home position. A fine sweep approaching the lower boundary starts at least 35 counts above zero. The hardware checks and allowed readback interval stay unchanged. Grid and line scans return to their own approved clearance. A weak or ambiguous response, position drift, saturation or fault stops acquisition. A stopped run can remain away from zero. Inspect the station before taking any further action.
+**After the search.** Auto Focus verifies shutdown and leaves Z at the confirmed repeat position. Fixed-height grid and line scans issue only XY moves. Only separate per-point autofocus runs use the clearance Z in Scan Setup. A first sample at zero uses the original Home position. A fine sweep approaching the lower boundary starts at least 35 counts above zero. A weak or ambiguous response, position drift, saturation or fault stops acquisition. Inspect the station before further motion.
 
 The station saves each valid frame before the next move. A scan takes one snapshot of its calibration. The dark record includes the complete shift axis. Each light record carries the applied offset. Display, exported peaks and CSV use the corrected scale. Autofocus retains the same detector pixels, intervals and thresholds on the nominal scale, so a wavenumber correction cannot move the selected focus.
 
@@ -318,7 +339,7 @@ Windows manages the installed USB drivers on **C:**. The controller uses its own
 | Location | Purpose |
 | --- | --- |
 | `D:\Portable Raman\Portable_Raman_Environment\` | Dedicated interpreter in Runtime, virtual environment in Scripts and pinned requirements.lock.txt |
-| `D:\Portable Raman\Portable_Raman_Config\` | Private devices.local.json, ihub.local.json and globus.local.json |
+| `D:\Portable Raman\Portable_Raman_Config\` | Independent ihub.local.json and globus.local.json |
 | `D:\Portable Raman\Portable_Raman_Docker\` | RabbitMQ and orchestrator Compose project, restricted .env and startup script |
 | `D:\Portable Raman\Portable_Raman_UI\` | Project-specific web image, build checks, Compose file and Nginx route |
 | `D:\Portable Raman\iHub_Raman\` | Controller, launch scripts and supporting libraries |
@@ -329,31 +350,23 @@ Windows manages the installed USB drivers on **C:**. The controller uses its own
 | `D:\Portable Raman\sessions\simulation\` | Historical software-only runs |
 | `D:\Portable Raman\sessions\dark_frames\` | Standalone dark captures |
 | `D:\PCL\PCL_Data\` | Temporary measurement files at the root of the Globus source folder |
-| `D:\Portable Raman\iHub_Raman\portable_Raman_campaigns\` | Example workflow templates for the dedicated broker |
+| `D:\Portable Raman\iHub_Raman\portable_Raman_campaigns\` | Two workflow templates bound to Portable Raman Broker |
 
 ### USB diagnostics
 
-| Instrument | Device ID in devices.local.json | Windows device and USB ID |
+| Instrument | Serial number | Windows device and USB ID |
 | --- | --- | --- |
-| Hamamatsu C15471, firmware 1.03 | spectrometer | Hamamatsu Widerange-RAMAN1 / WinUSB, `0661:294C` |
-| KDC101 X | axes.X | APT USB Device, `0403:FAF0` |
-| KDC101 Y | axes.Y | APT USB Device, `0403:FAF0` |
-| KDC101 Z | axes.Z | APT USB Device, `0403:FAF0` |
+| Hamamatsu C15471, firmware 1.03 | 823OK002 | Hamamatsu Widerange-RAMAN1 / WinUSB, `0661:294C` |
+| KDC101 X | 27266528 | APT USB Device, `0403:FAF0` |
+| KDC101 Y | 27266445 | APT USB Device, `0403:FAF0` |
+| KDC101 Z | 27266446 | APT USB Device, `0403:FAF0` |
 
 Run **01_Check_USB.cmd** while the controller is closed to save a standalone report in `usb_check.json`. Check power, data cables, the USB hub and competing software first. If Device Manager reports a failed driver installation, run **03_Repair_USB.cmd** and verify the administrator prompt. The repair script checks matching USB IDs, package hashes and catalog signatures. Review `driver-results.txt` if repair fails. The controllers use FTDI D2XX through the signed APT USB driver. No COM port selection is needed. The loose Kinesis INF in the old archive targets different IDs.
 
-Windows PowerShell 5.1 hosts the managed Hamamatsu DLL. The x64 Kinesis libraries control motion. The local INTERSECT service `vtech.pcl.raman.station.portable-raman` exposes only `open_controller` and `auto_focus` to iHub. The separate service `vtech.pcl.raman.station.raman-globus-transfer` exposes `globus_transfer`. Full spectra stay in the session files. Normal startup uses the installed libraries. To reinstall missing vendor files with `prepare.py`, supply a separately obtained authorized archive using `--archive`.
+Windows PowerShell 5.1 hosts the managed Hamamatsu DLL. The x64 Kinesis libraries control motion. The local INTERSECT service `vtech.pcl.raman.station.portable-raman` exchanges commands and status with iHub. The separate service `vtech.pcl.raman.station.raman-globus-transfer` exposes `globus_transfer`. Full spectra stay in the session files. Normal startup uses the installed libraries. To reinstall missing vendor files with `prepare.py`, supply a separately obtained authorized archive using `--archive`.
 
-The supplied campaigns use example registration IDs. After a service registration change, export a campaign containing one `Portable_Raman` node and one `Globus_Transfer` node, drag the `.icmp` file onto **04_Bind_Campaigns.cmd**, then import all four generated files into the same project's **Project Files**.
+The three iHub campaigns are already configured for this project. After a service registration change, export a campaign containing one `Portable_Raman` node and one `Globus_Transfer` node, drag the `.icmp` file onto **04_Bind_Campaigns.cmd**, then import all four generated files into the same project's **Project Files**.
 
-## Reference workstation observations
+## Verification record
 
-On December 23, 2026, five consecutive Z searches on the same setup produced their highest recorded scores between 1.984 and 2.064 mm. These positions describe the observed signal maxima for this setup. They do not establish a unique focus, a calibrated uncertainty or a default Z for another sample.
-
-The last run homed Z with X and Y fixed at zero, acquired a dark reference and recorded 64 coarse frames at Low with 100 ms integration. The highest score was at 2.064 mm with SNR 5.74. With a minimum SNR of 6, the controller reported `FOCUS_UNCONFIRMED`. It saved the data locally and stopped near 2.499 mm without a return move or transfer.
-
-The SDK recorded a single enable and one OFF command. The enable bit read zero 17, 37 and 57 ms after that command. An earlier run needed a second OFF request. The latest run ended before the fine sweep and did not test shutdown at the independent repeat. It also did not test the manual presets or measure optical power independently.
-
-An earlier supervised Z search completed Home and saved 108 coarse frames before cancellation. Offline analysis of those frames found no detection above threshold with the earlier focus algorithms. The search did not confirm focus. Manual sessions at Low and High recorded an initial ON readback after an OFF request, followed by disabled readbacks after a second OFF request. A subsequent Low session recorded two disabled readbacks without a fault. The earlier discrepancy remains unexplained. These records do not verify optical power, successful live autofocus or an end-to-end transfer.
-
-On December 23, 2026, **Home XYZ** completed the full X, Y, Z sequence on the reference workstation. Each controller reported `Homed`. Final encoder readings were −1 count on X and 0 counts on Y and Z. All three axes were stationary with their reference switches clear.
+A supervised Z search completed Home and saved 108 coarse frames before cancellation. Offline analysis of those frames found no detection above threshold in either focus mode. The search did not confirm focus. Manual sessions at Low and High recorded an initial ON readback after an OFF request, followed by disabled readbacks after a second OFF request. A subsequent Low session recorded two disabled readbacks without a fault. The earlier discrepancy remains unexplained. These records do not verify optical power, successful live autofocus or an end-to-end transfer.

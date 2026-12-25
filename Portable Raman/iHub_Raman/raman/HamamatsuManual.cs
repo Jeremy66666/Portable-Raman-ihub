@@ -12,7 +12,7 @@ public sealed class Hamamatsu
 {
     const int Pixels = 2048;
     const int Capacity = 5;
-    const int FocusFirstQueryMs = 80;
+    const int FirstOffQueryMs = 80;
     // C15471 data sheet and RamanSpectrumViewer §5-3 specify 100..10000 ms.
     // DLL spec pp. 37, 39 uses microseconds. Keep its 100 ms guaranteed
     // setting as the default, with a 100 ms transfer allowance at every setting.
@@ -32,7 +32,9 @@ public sealed class Hamamatsu
     string shutdownPhase;
     int liveFrames;
     int darkExposureUs;
+    int linkedDarkUs;
     int focusFrameLimit;
+    bool continuousXY;
     int focusTimeoutMs;
     ushort[] finalFocusFrame;
     Task<string> next;
@@ -82,7 +84,7 @@ public sealed class Hamamatsu
                 // The SDK owner holds this across initialize, close and
                 // uninitialize, even if its Python caller has timed out.
                 bool owner;
-                using (var lease = new Mutex(true, @"Local\PCL_C15471_" + Environment.GetEnvironmentVariable("RAMAN_SENSOR_SERIAL") + "_SDK", out owner)) {
+                using (var lease = new Mutex(true, @"Local\PCL_C15471_823OK002_SDK", out owner)) {
                     if (!owner) throw new InvalidOperationException("Raman SDK still in use. Check shutdown.");
                     try {
                         instrument = new Hamamatsu();
@@ -136,6 +138,7 @@ public sealed class Hamamatsu
                             throw new ArgumentException("Invalid integration time");
                         VerifyOff("before timing change");
                         darkExposureUs = 0;
+                        linkedDarkUs = 0;
                         ExposureUs = ms * 1000;
                         restoreTiming = true;
                         SetTiming();
@@ -152,22 +155,42 @@ public sealed class Hamamatsu
                         Send(new { laser_off = true, steps });
                         continue;
                     }
-                    // Auto Focus binds the local review to this handle's fresh dark,
-                    // detector timing and frame budget. Grid/line requests stay LOW.
-                    if (command.StartsWith("FOCUS_", StringComparison.Ordinal)) {
-                        RunFocus(command);
+                    // This binds the verified focus dark for linked scans only.
+                    // Only XY can reuse a matching dark. Auto Focus still requires a fresh DARK.
+                    if (command.StartsWith("LINK_DARK ", StringComparison.Ordinal)) {
+                        if (command != "LINK_DARK " + (ExposureUs / 1000) ||
+                            darkExposureUs != 0 || linkedDarkUs != 0 || !confirmedOff ||
+                            mustDisable || restoreLow || offCommandFailed || liveFrames != 0)
+                            throw new InvalidOperationException("Invalid linked dark timing or state");
+                        VerifyOff("before linked dark");
+                        Configure();
+                        VerifyOff("after linked dark");
+                        linkedDarkUs = ExposureUs;
+                        Send(new { laser_off = true, linked_dark_us = linkedDarkUs, steps });
+                        continue;
+                    }
+                    if (command.StartsWith("FOCUS_", StringComparison.Ordinal) ||
+                        command.StartsWith("XY_", StringComparison.Ordinal)) {
+                        RunContinuous(command);
                         return;
                     }
                     if (ExposureUs != DefaultUs && command != "DARK" &&
                             !command.StartsWith("MANUAL_", StringComparison.Ordinal))
                         throw new InvalidOperationException("Unexpected custom integration for this request");
-                    if (command != "LOW" && command != "DARK") {
+                    if (command == "LOW") {
+                        // Separate per-point refocus uses one LOW frame per position.
+                        darkExposureUs = linkedDarkUs = 0;
+                        RunStationary("SHOT_LOW", 1);
+                        continue;
+                    }
+                    if (command != "DARK") {
                         RunStationary(command);
                         return;
                     }
                     next = Task.Factory.StartNew<string>(Console.ReadLine);
-                    ushort[] frame = Capture(command == "DARK", 1);
-                    darkExposureUs = command == "DARK" ? ExposureUs : 0;
+                    ushort[] frame = Capture(true, 1);
+                    linkedDarkUs = 0;
+                    darkExposureUs = ExposureUs;
                     Send(new { frame, laser_off = true, steps });
                 }
             } catch (Exception e) {
@@ -187,32 +210,37 @@ public sealed class Hamamatsu
         }
     }
 
-    void RunFocus(string command)
+    void RunContinuous(string command)
     {
         string[] parts = command.Split(' ');
+        bool xy = parts[0].StartsWith("XY_", StringComparison.Ordinal);
         int ms, count;
         var style = System.Globalization.NumberStyles.None;
         var culture = System.Globalization.CultureInfo.InvariantCulture;
         if (parts.Length != 3 ||
             !Int32.TryParse(parts[1], style, culture, out ms) ||
             !Int32.TryParse(parts[2], style, culture, out count) ||
-            ms < 100 || ms > 10000 || ms * 1000 != ExposureUs || darkExposureUs != ExposureUs ||
-            count < 17 || count > 513 || !confirmedOff || mustDisable || liveFrames != 0)
-            throw new InvalidOperationException("Invalid focus timing, dark reference or frame budget");
+            ms < 100 || ms > 10000 || ms * 1000 != ExposureUs ||
+            (xy ? (count != 10 && count != 100) || (darkExposureUs != ExposureUs && linkedDarkUs != ExposureUs)
+                : count < 17 || count > 513 || darkExposureUs != ExposureUs) ||
+            !confirmedOff || mustDisable || restoreLow || offCommandFailed || liveFrames != 0)
+            throw new InvalidOperationException("Invalid continuous timing, dark reference or frame budget");
         focusTimeoutMs = 30000 + ((2900 + ms) * count + 999) / 1000 * 1000;
         if (focusTimeoutMs > 1569000)
-            throw new InvalidOperationException("Auto Focus exceeds the session watchdog");
+            throw new InvalidOperationException("Continuous acquisition exceeds the session watchdog");
+        continuousXY = xy;
         focusFrameLimit = count;
         switch (parts[0]) {
-            case "FOCUS_LOW": RunStationary("MANUAL_LOW"); break;
-            case "FOCUS_MIDDLE": RunStationary("MANUAL_MIDDLE"); break;
-            case "FOCUS_HIGH": RunStationary("MANUAL_HIGH"); break;
-            default: throw new InvalidOperationException("Invalid Auto Focus preset");
+            case "FOCUS_LOW": case "XY_LOW": RunStationary("MANUAL_LOW"); break;
+            case "FOCUS_MIDDLE": case "XY_MIDDLE": RunStationary("MANUAL_MIDDLE"); break;
+            case "FOCUS_HIGH": case "XY_HIGH": RunStationary("MANUAL_HIGH"); break;
+            default: throw new InvalidOperationException("Invalid Continuous acquisition preset");
         }
     }
 
-    void RunStationary(string command)
+    void RunStationary(string command, int scanFrames = 0)
     {
+        bool scanPoint = scanFrames != 0;
         int level;
         switch (command) {
             case "MANUAL_LOW":    case "CHECK_LOW":    case "SHOT_LOW":    level = 1; break;
@@ -224,7 +252,9 @@ public sealed class Hamamatsu
         next = Task.Factory.StartNew<string>(Console.ReadLine);
         ushort[] frame = null;
         try {
-            if (command.StartsWith("SHOT_", StringComparison.Ordinal))
+            if (scanPoint)
+                frame = CheckEnableOnce(level, false, scanFrames);
+            else if (command.StartsWith("SHOT_", StringComparison.Ordinal))
                 frame = Capture(false, level);
             else
                 CheckEnableOnce(level, command.StartsWith("MANUAL_", StringComparison.Ordinal));
@@ -232,6 +262,7 @@ public sealed class Hamamatsu
             if (failures.Count == 0) Failed(e);
         } finally {
             // Never restore a preset until we have a fresh disabled readback.
+            if (scanPoint) shutdownPhase = "scan shutdown / LOW reset";
             if (mustDisable) Cleanup(Disable);
             if (restoreLow && confirmedOff && !mustDisable) Cleanup(RestoreLow);
             if (restoreLow)
@@ -247,7 +278,12 @@ public sealed class Hamamatsu
         if (failures.Count > 0) throw new InvalidOperationException(failures[0]);
         if (!confirmedOff || mustDisable || restoreLow)
             throw new InvalidOperationException("Shutdown or LOW reset incomplete");
-        Send(new { frame, enable_readback = true, power_code = level, laser_off = true, steps });
+        if (scanPoint)
+            Send(new { frame, enable_readback = true, power_code = level, laser_off = true,
+                       exposure_us = ExposureUs, cycle_us = CycleUs,
+                       acquired_frames = scanFrames, saved_frame = scanFrames, steps });
+        else
+            Send(new { frame, enable_readback = true, power_code = level, laser_off = true, steps });
     }
 
     object Identify()
@@ -417,7 +453,7 @@ public sealed class Hamamatsu
         Send(new { dark_preview_done = true, laser_off = true, steps });
     }
 
-    void StopLiveCapture()
+    void StopLiveCapture(bool scanPoint = false)
     {
         if (!liveCapturing) return;
         stoppingCapture = true;
@@ -426,6 +462,7 @@ public sealed class Hamamatsu
         shutdownPhase = null;
         liveCapturing = false;
         stoppingCapture = false;
+        if (scanPoint) Record("Scan captureStop succeeded");
     }
 
     // The timer never touches USB. It records where the single SDK owner is
@@ -438,11 +475,11 @@ public sealed class Hamamatsu
         catch (Exception) { /* The parent may have disconnected. */ }
     }
 
-    void ReleaseLiveBuffer()
+    void ReleaseLiveBuffer(bool scanPoint = false)
     {
-        Cleanup(StopLiveCapture);
+        Cleanup(() => StopLiveCapture(scanPoint));
         Cleanup(() => Check(usb.USB2_releaseBuffer(id), "releaseBuffer"));
-        Record("Detector frames completed " + liveFrames);
+        Record(scanPoint ? "Scan buffer released" : "Detector frames completed " + liveFrames);
     }
 
     bool EndOfSession()
@@ -454,11 +491,11 @@ public sealed class Hamamatsu
 
     // Send at most one frame with each heartbeat. A full output pipe must not
     // strand the USB owner. The same one-second deadline covers write and reply.
-    string ExchangeFrame(int level, ushort[] pixels)
+    string ExchangeFrame(int level, ushort[] pixels, int scanFrames)
     {
         var clock = Stopwatch.StartNew();
         var packet = new { manual_on = level != 0, dark_preview = level == 0,
-                           focus_limit = focusFrameLimit, integration_ms = ExposureUs / 1000,
+                           focus_limit = focusFrameLimit, scan_frames = scanFrames, integration_ms = ExposureUs / 1000,
                            power_code = level, capturing = liveCapturing, frame = pixels };
         var sending = Task.Factory.StartNew(() => Send(packet));
         while (!sending.Wait(20)) {
@@ -476,66 +513,83 @@ public sealed class Hamamatsu
 
     // Poll between acknowledgements, never in an eight-second blocking wait.
     // KEEP only refreshes supervision. FRAME authorizes exactly one fresh read.
-    void StreamFrames(int level)
+    // All illuminated scans use the Auto Focus FRAME / KEEP / FRAME_LAST loop.
+    // A stationary stream is bounded to one position. A new point cannot
+    // inherit its frame index, buffered data or permission to expose.
+    ushort[] StreamFrames(int level, int scanFrames = 0)
     {
         var poll = Stopwatch.StartNew();
         var timer = new Stopwatch();
+        var pointClock = scanFrames == 0 ? null : Stopwatch.StartNew();
+        int completed = 0;
+        int limit = scanFrames != 0 ? scanFrames : focusFrameLimit;
         ushort[] frame = null;
-        bool lastFocus = false;
-        Record(level == 0 ? "Dark preview active" : "Manual control active");
+        bool lastFrame = false;
+        Record(scanFrames != 0 ? "Stationary stream active" :
+               level == 0 ? "Dark preview active" : "Manual control active");
         while (true) {
-            if (EndOfSession()) return;
-            string reply = ExchangeFrame(level, frame);
+            if (EndOfSession()) return null;
+            int index = completed + 1;
+            if (pointClock != null) {
+                shutdownPhase = "scan frame " + index + " supervision";
+                CheckFrameDeadline(pointClock);
+            }
+            string reply = ExchangeFrame(level, frame, scanFrames);
             frame = null;
             if (reply == null) {
                 Record("Local control ended");
-                return;
+                return null;
             }
+            if (pointClock != null) CheckFrameDeadline(pointClock);
             if (focusFrameLimit > 0 && elapsed.ElapsedMilliseconds >= focusTimeoutMs)
-                throw new TimeoutException("Auto Focus illumination watchdog expired");
-            bool terminal = focusFrameLimit > 0 && reply == "FRAME_LAST";
+                throw new TimeoutException("Continuous illumination watchdog expired");
+            bool terminal = limit > 0 && reply == "FRAME_LAST";
             bool start = reply == "FRAME" || terminal;
-            if (focusFrameLimit > 0 && start &&
-                    (liveFrames >= focusFrameLimit || terminal != (liveFrames + 1 == focusFrameLimit)))
-                throw new InvalidOperationException("Unexpected Auto Focus frame index");
+            if (limit > 0 && start && (index > limit || terminal != (index == limit)))
+                throw new InvalidOperationException("Unexpected detector frame index");
             if ((!start && reply != "KEEP") || (start && liveCapturing))
                 throw new InvalidOperationException("Invalid detector request");
-            // Keep the controller heartbeat active during integration. Query LD
-            // immediately before and after a frame, never inside a capture.
+            // Check the preset and LD state before and after each frame.
             if (!liveCapturing && (start || poll.ElapsedMilliseconds >= 400)) {
-                if (EndOfSession()) return;
+                if (EndOfSession()) return null;
                 if (level != 0) VerifyPower(level, false);
-                if (EndOfSession()) return;
+                if (EndOfSession()) return null;
                 if (Enabled(false) != (level != 0))
                     throw new InvalidOperationException("Unexpected laser state during preview");
                 poll.Restart();
             }
-            if (EndOfSession()) return;
+            if (EndOfSession()) return null;
             if (start) {
-                lastFocus = terminal;
+                lastFrame = terminal;
+                if (pointClock != null) {
+                    CheckFrameDeadline(pointClock);
+                    shutdownPhase = "scan frame " + index + " captureStart";
+                }
                 liveCapturing = true;
                 timer.Restart();
-                // One requested spectrum. Capacity is the allocated ring size.
                 Check(usb.USB2_captureStart(id, 1), "captureStart");
+                if (pointClock != null) Record("Scan frame " + index + "/" + limit + " captureStart succeeded");
             } else if (liveCapturing && timer.ElapsedMilliseconds >= CycleUs / 1000 + 150) {
-                CheckFrameDeadline(timer);
-                frame = PollFrame(timer);
-                if (EndOfSession()) return;
+                if (pointClock == null) CheckFrameDeadline(timer);
+                frame = PollFrame(pointClock ?? timer, pointClock == null ? 0 : index, scanFrames);
+                if (EndOfSession()) return null;
                 if (frame == null) continue;
-                StopLiveCapture();
+                StopLiveCapture(pointClock != null);
                 poll.Restart();
-                if (EndOfSession()) return;
+                if (EndOfSession()) return null;
                 if (level != 0) VerifyPower(level, false);
-                if (EndOfSession()) return;
+                if (EndOfSession()) return null;
                 if (Enabled(false) != (level != 0))
                     throw new InvalidOperationException("Laser state changed during a frame");
-                liveFrames++;
-                if (lastFocus) {
-                    // Return directly into CheckEnableOnce's shutdown block.
-                    // No more keep-alive replies or captures are accepted.
+                completed++;
+                if (pointClock != null) CheckFrameDeadline(pointClock);
+                else liveFrames = completed;
+                if (lastFrame) {
+                    // Stop and verify OFF before the final spectrum leaves this process.
+                    if (pointClock != null) return frame;
                     finalFocusFrame = frame;
                     Record("Auto Focus final frame acquired");
-                    return;
+                    return null;
                 }
             }
         }
@@ -544,10 +598,10 @@ public sealed class Hamamatsu
     // Only a normally completed final frame takes this path. Send the second
     // absolute disable immediately, before waiting for the first status query.
     // EOF (Stop or supervision loss) interrupts the wait. Both ACKs are logged.
-    static bool WaitForFocusFirstQuery(Stopwatch sinceOff, Task<string> input)
+    static bool WaitForFirstOffQuery(Stopwatch sinceOff, Task<string> input)
     {
         long remaining;
-        while ((remaining = FocusFirstQueryMs - sinceOff.ElapsedMilliseconds) > 0)
+        while ((remaining = FirstOffQueryMs - sinceOff.ElapsedMilliseconds) > 0)
             if (input.Wait((int)remaining)) return false;
         return !input.IsCompleted;
     }
@@ -564,29 +618,42 @@ public sealed class Hamamatsu
         }
     }
 
-    void CheckEnableOnce(int level, bool manual)
+    ushort[] CheckEnableOnce(int level, bool manual, int scanFrames = 0)
     {
-        Record((manual ? "Manual laser " : "Stationary enable check ") + level);
+        bool scanPoint = scanFrames != 0;
+        Record((scanPoint ? "Stationary scan " : manual ? "Manual laser " : "Stationary enable check ") + level);
+        ushort[] scanFrame = null;
         CancelCheck();
         if (Enabled()) throw new InvalidOperationException("Laser already enabled");
         CancelCheck();
         bool allocated = false;
         Timer diagnostic = null;
-        var sinceOff = focusFrameLimit > 0 ? new Stopwatch() : null;
-        int retries = focusFrameLimit > 0 ? 2 : 1;
+        string operation = scanPoint ? "Scan" : "Auto Focus";
+        var sinceOff = scanPoint || focusFrameLimit > 0 ? new Stopwatch() : null;
+        int retries = sinceOff != null ? 2 : 1;
         try {
-            if (manual) {
-                diagnostic = new Timer(ReportStall, null, 500, 500);
+            if (manual || scanPoint) {
+                if (manual) diagnostic = new Timer(ReportStall, null, 500, 500);
+                if (scanPoint) shutdownPhase = "scan detector configuration";
                 Configure();
                 CancelCheck();
+                if (scanPoint) shutdownPhase = "scan allocateBuffer";
                 Check(usb.USB2_allocateBuffer(id, Capacity), "allocateBuffer");
                 allocated = true;
                 CancelCheck();
             }
-            EnablePower(level, true, manual);
+            if (scanPoint) shutdownPhase = "scan power and enable";
+            // Keep the same preset → ON → same preset → readback sequence
+            // for Auto Focus, stationary scan points and manual sessions.
+            EnablePower(level, true, manual || scanPoint);
             CancelCheck();
+            if (scanPoint) shutdownPhase = "scan ON readback";
             if (!Enabled()) throw new InvalidOperationException("Enable readback was 0");
-            if (manual) StreamFrames(level);
+            if (manual || scanPoint) {
+                scanFrame = StreamFrames(level, scanFrames);
+                if (scanPoint && scanFrame == null)
+                    throw new OperationCanceledException("Capture cancelled");
+            }
         } catch (Exception e) {
             Failed(e);
         } finally {
@@ -596,38 +663,42 @@ public sealed class Hamamatsu
                 if (mustDisable) {
                     try {
                         if (liveCapturing && !stoppingCapture)
-                            Cleanup(StopLiveCapture);
+                            Cleanup(() => StopLiveCapture(scanPoint));
                     } finally {
                         shutdownPhase = "setLDPowerEnable(OFF)";
                         Cleanup(RequestOff);
-                        if (sinceOff != null && finalFocusFrame != null && failures.Count == 0 && !offCommandFailed &&
+                        // A completed stationary stream and a final focus frame use the same
+                        // OFF protocol. Never defer the OFF write or wait on a failed shot.
+                        if (sinceOff != null && (scanFrame != null || finalFocusFrame != null) &&
+                                failures.Count == 0 && !offCommandFailed &&
                                 !liveCapturing && !next.IsCompleted) {
                             sinceOff.Start();
                             retries--;
+                            shutdownPhase = operation + " second OFF";
                             Cleanup(RequestOff);
                             if (!offCommandFailed) {
-                                shutdownPhase = "Auto Focus first OFF query";
-                                Cleanup(() => Record(WaitForFocusFirstQuery(sinceOff, next)
-                                    ? "Auto Focus first OFF query" : "Auto Focus OFF wait interrupted"));
+                                shutdownPhase = operation + " first OFF query";
+                                Cleanup(() => Record(operation + (WaitForFirstOffQuery(sinceOff, next)
+                                    ? " first OFF query" : " OFF wait interrupted")));
                             }
                         }
                     }
                     shutdownPhase = "OFF readback";
-                    CheckShutdownReading("after enable check", ref retries);
-                    if (focusFrameLimit == 0) retries = 0;  // Preserve manual shutdown.
+                    CheckShutdownReading(scanPoint ? "after scan point" : "after enable check", ref retries);
+                    if (sinceOff == null) retries = 0;  // Preserve manual shutdown.
                     CheckShutdownReading("at end of enable check", ref retries);
                 }
                 if (allocated) {
                     shutdownPhase = "detector cleanup";
-                    ReleaseLiveBuffer();
+                    ReleaseLiveBuffer(scanPoint);
                     shutdownPhase = "final OFF readback";
                     CheckShutdownReading("after manual buffer release", ref retries);
                     // Keep the independent fourth check, without a second wait.
-                    if (finalFocusFrame != null && failures.Count == 0 &&
+                    if ((scanFrame != null || finalFocusFrame != null) && failures.Count == 0 &&
                             confirmedOff && !mustDisable && !offCommandFailed) {
-                        shutdownPhase = "Auto Focus OFF recheck";
-                        Record("Auto Focus OFF recheck");
-                        CheckShutdownReading("at Auto Focus OFF recheck", ref retries);
+                        shutdownPhase = operation + " OFF recheck";
+                        Record(operation + " OFF recheck");
+                        CheckShutdownReading("at " + operation + " OFF recheck", ref retries);
                     }
                 }
             } finally {
@@ -637,7 +708,9 @@ public sealed class Hamamatsu
         }
         if (failures.Count > 0) throw new InvalidOperationException(failures[0]);
         if (!manual) CancelCheck();
+        return scanFrame;
     }
+
 
     ushort[] Capture(bool dark, int level)
     {
@@ -706,9 +779,10 @@ public sealed class Hamamatsu
         }
     }
 
-    ushort[] PollFrame(Stopwatch timer)
+    ushort[] PollFrame(Stopwatch timer, int scanFrame = 0, int scanFrames = 0)
     {
         long frames = 0, last = -1;
+        if (scanFrame != 0) shutdownPhase = "scan frame " + scanFrame + " getCaptureStatus";
         long result = usb.USB2_getCaptureStatus(id, ref frames, ref last);
         CheckFrameDeadline(timer);
         if (result == 1) return null;  // Only this API returns 1 for "no frame yet".
@@ -716,16 +790,20 @@ public sealed class Hamamatsu
         if (frames == 0 || next.IsCompleted) return null;
         if (frames < 1 || frames > Capacity || last < 0 || last >= Capacity)
             throw new InvalidOperationException("Invalid frame metadata");
-        long first = (last - frames + 1 + Capacity) % Capacity;
+        if ((continuousXY || scanFrame != 0) && frames != 1)
+            throw new InvalidOperationException("Unexpected scan frame count " + frames);
+        long selected = (last - frames + 1 + Capacity) % Capacity;
         var header = new ushort[256];
         var pixels = new ushort[Pixels];
         var times = new ulong[1];
-        Check(usb.USB2_getImageHeaderData(id, ref header, ref pixels, first, 1, ref times),
+        if (scanFrame != 0) shutdownPhase = "scan frame " + scanFrame + " getImageHeaderData";
+        Check(usb.USB2_getImageHeaderData(id, ref header, ref pixels, selected, 1, ref times),
               "getImageHeaderData");
         if (header == null || header.Length == 0 || header[0] != 0 ||
             pixels == null || pixels.Length != Pixels)
             throw new InvalidOperationException("Incomplete or invalid frame");
         CheckFrameDeadline(timer);
+        if (scanFrame != 0) Record("Scan frame " + scanFrame + "/" + scanFrames + " read at buffer index " + selected);
         return pixels;
     }
 }

@@ -1,0 +1,2055 @@
+{
+  "id": "b810cc93-cdb4-49be-b7e1-a46dded12ec1",
+  "run_id": "1a950368-7972-4f89-982c-2496c5583cc1",
+  "name": "05 Calibration Auto Focus Grid Scan and Transfer",
+  "user": "system",
+  "description": "Review silicon calibration, then approve Auto Focus on the sample. Choose power, integration and spacing for the 10 × 10 grid scan locally. After the scan is saved, transfer its folder to VT ARC and show the transfer result.",
+  "selected_broker_id": "2",
+  "task_groups": [
+    {
+      "id": "a076fe8b-6315-4e57-a253-1b20d2bd91ac",
+      "tasks": [
+        {
+          "id": "98453d74-41aa-40c1-83e8-65bf19bd1afb",
+          "hierarchy": "capability",
+          "capability": "Portable_Raman",
+          "operation_id": "calibration",
+          "task_dependencies": [],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 60,
+            "y": 120
+          },
+          "capability_metadata": {
+            "name": "Portable_Raman",
+            "created_at": "2026-12-21T17:50:48.114760",
+            "broker_id": 2,
+            "service_id": 16,
+            "last_lifecycle_message": "2026-12-24T20:00:18.088313",
+            "lifecycle_error": null,
+            "lifecycle_error_at": null,
+            "endpoints_schema": {
+              "endpoints": {
+                "auto_focus": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/FocusResult"
+                      }
+                    },
+                    "description": "Wait for local approval, acquisition, shutdown, parking and saved files."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Annotated"
+                      }
+                    },
+                    "description": "Wait for local approval, acquisition, shutdown, parking and saved files."
+                  }
+                },
+                "calibration": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/CalibrationResult"
+                      }
+                    },
+                    "description": "Review a silicon reference locally. Continue only after Apply saves the correction."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Review a silicon reference locally. Continue only after Apply saves the correction."
+                  }
+                },
+                "grid_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanResult"
+                      }
+                    },
+                    "description": "After Auto Focus, choose power, integration and X/Y steps for a 10 by 10 grid locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanRequest"
+                      }
+                    },
+                    "description": "After Auto Focus, choose power, integration and X/Y steps for a 10 by 10 grid locally."
+                  }
+                },
+                "line_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanResult"
+                      }
+                    },
+                    "description": "After Auto Focus, choose X or Y, signed step, power and integration for ten positions locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanRequest"
+                      }
+                    },
+                    "description": "After Auto Focus, choose X or Y, signed step, power and integration for ten positions locally."
+                  }
+                },
+                "open_controller": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
+                  }
+                }
+              },
+              "events": {},
+              "status": {
+                "type": "string",
+                "title": "Status"
+              },
+              "description": "Open the local controller and review acquisitions at the instrument.",
+              "components": {
+                "schemas": {
+                  "IntersectCoreStatus": {
+                    "description": "Core status information about the INTERSECT-SDK Service as a whole.",
+                    "properties": {
+                      "uptime": {
+                        "format": "duration",
+                        "title": "Uptime",
+                        "type": "string"
+                      },
+                      "logical_cpus": {
+                        "title": "Logical CPUs",
+                        "type": "integer"
+                      },
+                      "physical_cpus": {
+                        "title": "Physical CPUs",
+                        "type": "integer"
+                      },
+                      "cpu_percentages": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "CPU Percentages",
+                        "type": "array"
+                      },
+                      "service_cpu_percentage": {
+                        "title": "Service CPU Usage Percentage",
+                        "type": "number"
+                      },
+                      "memory_total": {
+                        "title": "Memory Total",
+                        "type": "integer"
+                      },
+                      "memory_usage_percentage": {
+                        "title": "Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "service_memory_percentage": {
+                        "title": "Service Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "disk_total": {
+                        "title": "Disk Total",
+                        "type": "integer"
+                      },
+                      "disk_usage_percentage": {
+                        "title": "Disk Usage Percentage",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "uptime",
+                      "logical_cpus",
+                      "physical_cpus",
+                      "cpu_percentages",
+                      "service_cpu_percentage",
+                      "memory_total",
+                      "memory_usage_percentage",
+                      "service_memory_percentage",
+                      "disk_total",
+                      "disk_usage_percentage"
+                    ],
+                    "title": "IntersectCoreStatus",
+                    "type": "object"
+                  },
+                  "Annotated": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Assigned by the dedicated Campaign service. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "default": "",
+                        "description": "Leave blank. A connected Calibration supplies this ID.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Calibration Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "FocusRequest",
+                    "type": "object"
+                  },
+                  "FocusResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "confirmed_z_mm": {
+                        "title": "Confirmed Z Mm",
+                        "type": "number"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "confirmed_z_mm",
+                      "status"
+                    ],
+                    "title": "FocusResult",
+                    "type": "object"
+                  },
+                  "CalibrationResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "pattern": "^[0-9a-f]{32}$",
+                        "title": "Calibration Id",
+                        "type": "string"
+                      },
+                      "offset_cm_1": {
+                        "title": "Offset Cm 1",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "calibration_id",
+                      "offset_cm_1"
+                    ],
+                    "title": "CalibrationResult",
+                    "type": "object"
+                  },
+                  "ScanRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Assigned by the dedicated Campaign service. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "description": "Connect Auto Focus. Choose travel and spacing on the instrument PC.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "ScanRequest",
+                    "type": "object"
+                  },
+                  "ScanResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "confirmed_z_mm": {
+                        "title": "Confirmed Z Mm",
+                        "type": "number"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      },
+                      "focus_session_id": {
+                        "title": "Focus Session Id",
+                        "type": "string"
+                      },
+                      "point_count": {
+                        "title": "Point Count",
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "confirmed_z_mm",
+                      "status",
+                      "focus_session_id",
+                      "point_count"
+                    ],
+                    "title": "ScanResult",
+                    "type": "object"
+                  },
+                  "Result": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message"
+                    ],
+                    "title": "Result",
+                    "type": "object"
+                  }
+                },
+                "messageTraits": {
+                  "commonHeaders": {
+                    "userspaceHeaders": {
+                      "description": "ALL request/response/command messages must contain this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "campaign_id": {
+                          "description": "ID associated with a campaign",
+                          "title": "Campaign Id",
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "description": "ID associated with a specific request message and response message sequence",
+                          "title": "Request Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "destination": {
+                          "description": "destination of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Destination",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "description": "Name of capability and operation we want to call, in the format ${CAPABILITY_NAME}.${FUNCTION_NAME}",
+                          "title": "Operation Id",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "has_error": {
+                          "description": "If this value is True, the payload will contain the error message (a string)",
+                          "title": "Has Error",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "campaign_id",
+                        "request_id",
+                        "source",
+                        "destination",
+                        "created_at",
+                        "sdk_version",
+                        "operation_id"
+                      ],
+                      "title": "UserspaceMessageHeaders",
+                      "type": "object"
+                    },
+                    "eventHeaders": {
+                      "description": "ALL event messages must include this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "capability_name": {
+                          "description": "The name of the capability which emitted the event originally.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Capability Name",
+                          "type": "string"
+                        },
+                        "event_name": {
+                          "description": "The name of the event that was emitted, namespaced to the capability.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Event Name",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "source",
+                        "created_at",
+                        "sdk_version",
+                        "capability_name",
+                        "event_name"
+                      ],
+                      "title": "EventMessageHeaders",
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "id": 36000,
+            "lifecycle_last_updated": "2026-12-24T20:00:18.092927"
+          },
+          "endpoint_channel": {
+            "publish": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/CalibrationResult"
+                }
+              },
+              "description": "Review a silicon reference locally. Continue only after Apply saves the correction."
+            },
+            "subscribe": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                }
+              },
+              "description": "Review a silicon reference locally. Continue only after Apply saves the correction."
+            }
+          }
+        },
+        {
+          "id": "72c862b4-fea2-4e61-9ef5-7792a8d93874",
+          "hierarchy": "capability",
+          "capability": "Portable_Raman",
+          "operation_id": "auto_focus",
+          "task_dependencies": [
+            "98453d74-41aa-40c1-83e8-65bf19bd1afb"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 560,
+            "y": 120
+          },
+          "capability_metadata": {
+            "name": "Portable_Raman",
+            "created_at": "2026-12-21T17:50:48.114760",
+            "broker_id": 2,
+            "service_id": 16,
+            "last_lifecycle_message": "2026-12-24T20:00:18.088313",
+            "lifecycle_error": null,
+            "lifecycle_error_at": null,
+            "endpoints_schema": {
+              "endpoints": {
+                "auto_focus": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/FocusResult"
+                      }
+                    },
+                    "description": "Wait for local approval, acquisition, shutdown, parking and saved files."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Annotated"
+                      }
+                    },
+                    "description": "Wait for local approval, acquisition, shutdown, parking and saved files."
+                  }
+                },
+                "calibration": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/CalibrationResult"
+                      }
+                    },
+                    "description": "Review a silicon reference locally. Continue only after Apply saves the correction."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Review a silicon reference locally. Continue only after Apply saves the correction."
+                  }
+                },
+                "grid_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanResult"
+                      }
+                    },
+                    "description": "After Auto Focus, choose power, integration and X/Y steps for a 10 by 10 grid locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanRequest"
+                      }
+                    },
+                    "description": "After Auto Focus, choose power, integration and X/Y steps for a 10 by 10 grid locally."
+                  }
+                },
+                "line_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanResult"
+                      }
+                    },
+                    "description": "After Auto Focus, choose X or Y, signed step, power and integration for ten positions locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanRequest"
+                      }
+                    },
+                    "description": "After Auto Focus, choose X or Y, signed step, power and integration for ten positions locally."
+                  }
+                },
+                "open_controller": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
+                  }
+                }
+              },
+              "events": {},
+              "status": {
+                "type": "string",
+                "title": "Status"
+              },
+              "description": "Open the local controller and review acquisitions at the instrument.",
+              "components": {
+                "schemas": {
+                  "IntersectCoreStatus": {
+                    "description": "Core status information about the INTERSECT-SDK Service as a whole.",
+                    "properties": {
+                      "uptime": {
+                        "format": "duration",
+                        "title": "Uptime",
+                        "type": "string"
+                      },
+                      "logical_cpus": {
+                        "title": "Logical CPUs",
+                        "type": "integer"
+                      },
+                      "physical_cpus": {
+                        "title": "Physical CPUs",
+                        "type": "integer"
+                      },
+                      "cpu_percentages": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "CPU Percentages",
+                        "type": "array"
+                      },
+                      "service_cpu_percentage": {
+                        "title": "Service CPU Usage Percentage",
+                        "type": "number"
+                      },
+                      "memory_total": {
+                        "title": "Memory Total",
+                        "type": "integer"
+                      },
+                      "memory_usage_percentage": {
+                        "title": "Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "service_memory_percentage": {
+                        "title": "Service Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "disk_total": {
+                        "title": "Disk Total",
+                        "type": "integer"
+                      },
+                      "disk_usage_percentage": {
+                        "title": "Disk Usage Percentage",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "uptime",
+                      "logical_cpus",
+                      "physical_cpus",
+                      "cpu_percentages",
+                      "service_cpu_percentage",
+                      "memory_total",
+                      "memory_usage_percentage",
+                      "service_memory_percentage",
+                      "disk_total",
+                      "disk_usage_percentage"
+                    ],
+                    "title": "IntersectCoreStatus",
+                    "type": "object"
+                  },
+                  "Annotated": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Assigned by the dedicated Campaign service. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "default": "",
+                        "description": "Leave blank. A connected Calibration supplies this ID.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Calibration Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "FocusRequest",
+                    "type": "object"
+                  },
+                  "FocusResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "confirmed_z_mm": {
+                        "title": "Confirmed Z Mm",
+                        "type": "number"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "confirmed_z_mm",
+                      "status"
+                    ],
+                    "title": "FocusResult",
+                    "type": "object"
+                  },
+                  "CalibrationResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "pattern": "^[0-9a-f]{32}$",
+                        "title": "Calibration Id",
+                        "type": "string"
+                      },
+                      "offset_cm_1": {
+                        "title": "Offset Cm 1",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "calibration_id",
+                      "offset_cm_1"
+                    ],
+                    "title": "CalibrationResult",
+                    "type": "object"
+                  },
+                  "ScanRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Assigned by the dedicated Campaign service. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "description": "Connect Auto Focus. Choose travel and spacing on the instrument PC.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "ScanRequest",
+                    "type": "object"
+                  },
+                  "ScanResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "confirmed_z_mm": {
+                        "title": "Confirmed Z Mm",
+                        "type": "number"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      },
+                      "focus_session_id": {
+                        "title": "Focus Session Id",
+                        "type": "string"
+                      },
+                      "point_count": {
+                        "title": "Point Count",
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "confirmed_z_mm",
+                      "status",
+                      "focus_session_id",
+                      "point_count"
+                    ],
+                    "title": "ScanResult",
+                    "type": "object"
+                  },
+                  "Result": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message"
+                    ],
+                    "title": "Result",
+                    "type": "object"
+                  }
+                },
+                "messageTraits": {
+                  "commonHeaders": {
+                    "userspaceHeaders": {
+                      "description": "ALL request/response/command messages must contain this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "campaign_id": {
+                          "description": "ID associated with a campaign",
+                          "title": "Campaign Id",
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "description": "ID associated with a specific request message and response message sequence",
+                          "title": "Request Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "destination": {
+                          "description": "destination of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Destination",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "description": "Name of capability and operation we want to call, in the format ${CAPABILITY_NAME}.${FUNCTION_NAME}",
+                          "title": "Operation Id",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "has_error": {
+                          "description": "If this value is True, the payload will contain the error message (a string)",
+                          "title": "Has Error",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "campaign_id",
+                        "request_id",
+                        "source",
+                        "destination",
+                        "created_at",
+                        "sdk_version",
+                        "operation_id"
+                      ],
+                      "title": "UserspaceMessageHeaders",
+                      "type": "object"
+                    },
+                    "eventHeaders": {
+                      "description": "ALL event messages must include this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "capability_name": {
+                          "description": "The name of the capability which emitted the event originally.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Capability Name",
+                          "type": "string"
+                        },
+                        "event_name": {
+                          "description": "The name of the event that was emitted, namespaced to the capability.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Event Name",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "source",
+                        "created_at",
+                        "sdk_version",
+                        "capability_name",
+                        "event_name"
+                      ],
+                      "title": "EventMessageHeaders",
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "id": 36000,
+            "lifecycle_last_updated": "2026-12-24T20:00:18.092927"
+          },
+          "endpoint_channel": {
+            "publish": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/FocusResult"
+                }
+              },
+              "description": "Wait for local approval, acquisition, shutdown, parking and saved files."
+            },
+            "subscribe": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/Annotated"
+                }
+              },
+              "description": "Wait for local approval, acquisition, shutdown, parking and saved files."
+            }
+          }
+        },
+        {
+          "id": "b24394c5-0252-4941-9fcc-57fbe7bda446",
+          "hierarchy": "capability",
+          "capability": "Portable_Raman",
+          "operation_id": "grid_scan",
+          "task_dependencies": [
+            "72c862b4-fea2-4e61-9ef5-7792a8d93874"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 1060,
+            "y": 120
+          },
+          "capability_metadata": {
+            "name": "Portable_Raman",
+            "created_at": "2026-12-21T17:50:48.114760",
+            "broker_id": 2,
+            "service_id": 16,
+            "last_lifecycle_message": "2026-12-24T20:00:18.088313",
+            "lifecycle_error": null,
+            "lifecycle_error_at": null,
+            "endpoints_schema": {
+              "endpoints": {
+                "auto_focus": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/FocusResult"
+                      }
+                    },
+                    "description": "Wait for local approval, acquisition, shutdown, parking and saved files."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Annotated"
+                      }
+                    },
+                    "description": "Wait for local approval, acquisition, shutdown, parking and saved files."
+                  }
+                },
+                "calibration": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/CalibrationResult"
+                      }
+                    },
+                    "description": "Review a silicon reference locally. Continue only after Apply saves the correction."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Review a silicon reference locally. Continue only after Apply saves the correction."
+                  }
+                },
+                "grid_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanResult"
+                      }
+                    },
+                    "description": "After Auto Focus, choose power, integration and X/Y steps for a 10 by 10 grid locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanRequest"
+                      }
+                    },
+                    "description": "After Auto Focus, choose power, integration and X/Y steps for a 10 by 10 grid locally."
+                  }
+                },
+                "line_scan": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanResult"
+                      }
+                    },
+                    "description": "After Auto Focus, choose X or Y, signed step, power and integration for ten positions locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ScanRequest"
+                      }
+                    },
+                    "description": "After Auto Focus, choose X or Y, signed step, power and integration for ten positions locally."
+                  }
+                },
+                "open_controller": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/Result"
+                      }
+                    },
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      }
+                    },
+                    "description": "Show the existing Raman Controller on the instrument PC. No USB or acquisition."
+                  }
+                }
+              },
+              "events": {},
+              "status": {
+                "type": "string",
+                "title": "Status"
+              },
+              "description": "Open the local controller and review acquisitions at the instrument.",
+              "components": {
+                "schemas": {
+                  "IntersectCoreStatus": {
+                    "description": "Core status information about the INTERSECT-SDK Service as a whole.",
+                    "properties": {
+                      "uptime": {
+                        "format": "duration",
+                        "title": "Uptime",
+                        "type": "string"
+                      },
+                      "logical_cpus": {
+                        "title": "Logical CPUs",
+                        "type": "integer"
+                      },
+                      "physical_cpus": {
+                        "title": "Physical CPUs",
+                        "type": "integer"
+                      },
+                      "cpu_percentages": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "CPU Percentages",
+                        "type": "array"
+                      },
+                      "service_cpu_percentage": {
+                        "title": "Service CPU Usage Percentage",
+                        "type": "number"
+                      },
+                      "memory_total": {
+                        "title": "Memory Total",
+                        "type": "integer"
+                      },
+                      "memory_usage_percentage": {
+                        "title": "Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "service_memory_percentage": {
+                        "title": "Service Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "disk_total": {
+                        "title": "Disk Total",
+                        "type": "integer"
+                      },
+                      "disk_usage_percentage": {
+                        "title": "Disk Usage Percentage",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "uptime",
+                      "logical_cpus",
+                      "physical_cpus",
+                      "cpu_percentages",
+                      "service_cpu_percentage",
+                      "memory_total",
+                      "memory_usage_percentage",
+                      "service_memory_percentage",
+                      "disk_total",
+                      "disk_usage_percentage"
+                    ],
+                    "title": "IntersectCoreStatus",
+                    "type": "object"
+                  },
+                  "Annotated": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Assigned by the dedicated Campaign service. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "default": "",
+                        "description": "Leave blank. A connected Calibration supplies this ID.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Calibration Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "FocusRequest",
+                    "type": "object"
+                  },
+                  "FocusResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "confirmed_z_mm": {
+                        "title": "Confirmed Z Mm",
+                        "type": "number"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "confirmed_z_mm",
+                      "status"
+                    ],
+                    "title": "FocusResult",
+                    "type": "object"
+                  },
+                  "CalibrationResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "calibration_id": {
+                        "pattern": "^[0-9a-f]{32}$",
+                        "title": "Calibration Id",
+                        "type": "string"
+                      },
+                      "offset_cm_1": {
+                        "title": "Offset Cm 1",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "calibration_id",
+                      "offset_cm_1"
+                    ],
+                    "title": "CalibrationResult",
+                    "type": "object"
+                  },
+                  "ScanRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Assigned by the dedicated Campaign service. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32})?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "description": "Connect Auto Focus. Choose travel and spacing on the instrument PC.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "ScanRequest",
+                    "type": "object"
+                  },
+                  "ScanResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "confirmed_z_mm": {
+                        "title": "Confirmed Z Mm",
+                        "type": "number"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      },
+                      "focus_session_id": {
+                        "title": "Focus Session Id",
+                        "type": "string"
+                      },
+                      "point_count": {
+                        "title": "Point Count",
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "confirmed_z_mm",
+                      "status",
+                      "focus_session_id",
+                      "point_count"
+                    ],
+                    "title": "ScanResult",
+                    "type": "object"
+                  },
+                  "Result": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message"
+                    ],
+                    "title": "Result",
+                    "type": "object"
+                  }
+                },
+                "messageTraits": {
+                  "commonHeaders": {
+                    "userspaceHeaders": {
+                      "description": "ALL request/response/command messages must contain this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "campaign_id": {
+                          "description": "ID associated with a campaign",
+                          "title": "Campaign Id",
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "description": "ID associated with a specific request message and response message sequence",
+                          "title": "Request Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "destination": {
+                          "description": "destination of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Destination",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "description": "Name of capability and operation we want to call, in the format ${CAPABILITY_NAME}.${FUNCTION_NAME}",
+                          "title": "Operation Id",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "has_error": {
+                          "description": "If this value is True, the payload will contain the error message (a string)",
+                          "title": "Has Error",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "campaign_id",
+                        "request_id",
+                        "source",
+                        "destination",
+                        "created_at",
+                        "sdk_version",
+                        "operation_id"
+                      ],
+                      "title": "UserspaceMessageHeaders",
+                      "type": "object"
+                    },
+                    "eventHeaders": {
+                      "description": "ALL event messages must include this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "capability_name": {
+                          "description": "The name of the capability which emitted the event originally.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Capability Name",
+                          "type": "string"
+                        },
+                        "event_name": {
+                          "description": "The name of the event that was emitted, namespaced to the capability.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Event Name",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "source",
+                        "created_at",
+                        "sdk_version",
+                        "capability_name",
+                        "event_name"
+                      ],
+                      "title": "EventMessageHeaders",
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "id": 36000,
+            "lifecycle_last_updated": "2026-12-24T20:00:18.092927"
+          },
+          "endpoint_channel": {
+            "publish": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/ScanResult"
+                }
+              },
+              "description": "After Auto Focus, choose power, integration and X/Y steps for a 10 by 10 grid locally."
+            },
+            "subscribe": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/ScanRequest"
+                }
+              },
+              "description": "After Auto Focus, choose power, integration and X/Y steps for a 10 by 10 grid locally."
+            }
+          }
+        },
+        {
+          "id": "3851eeb6-25c9-4912-8d51-d9fec7fe6443",
+          "hierarchy": "capability",
+          "capability": "Globus_Transfer",
+          "operation_id": "globus_transfer",
+          "task_dependencies": [
+            "b24394c5-0252-4941-9fcc-57fbe7bda446"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 1560,
+            "y": 120
+          },
+          "capability_metadata": {
+            "name": "Globus_Transfer",
+            "created_at": "2026-12-23T22:46:29.210929",
+            "broker_id": 2,
+            "service_id": 17,
+            "last_lifecycle_message": "2026-12-24T20:00:18.111702",
+            "lifecycle_error": null,
+            "lifecycle_error_at": null,
+            "endpoints_schema": {
+              "endpoints": {
+                "globus_transfer": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/TransferResult"
+                      }
+                    },
+                    "description": "Transfer the completed folder and wait for verification, or open the local picker."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/TransferRequest"
+                      }
+                    },
+                    "description": "Transfer the completed folder and wait for verification, or open the local picker."
+                  }
+                }
+              },
+              "events": {},
+              "status": {
+                "type": "string",
+                "title": "Status"
+              },
+              "description": "Review the current transfer plan or transfer completed measurements to VT ARC.",
+              "components": {
+                "schemas": {
+                  "IntersectCoreStatus": {
+                    "description": "Core status information about the INTERSECT-SDK Service as a whole.",
+                    "properties": {
+                      "uptime": {
+                        "format": "duration",
+                        "title": "Uptime",
+                        "type": "string"
+                      },
+                      "logical_cpus": {
+                        "title": "Logical CPUs",
+                        "type": "integer"
+                      },
+                      "physical_cpus": {
+                        "title": "Physical CPUs",
+                        "type": "integer"
+                      },
+                      "cpu_percentages": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "CPU Percentages",
+                        "type": "array"
+                      },
+                      "service_cpu_percentage": {
+                        "title": "Service CPU Usage Percentage",
+                        "type": "number"
+                      },
+                      "memory_total": {
+                        "title": "Memory Total",
+                        "type": "integer"
+                      },
+                      "memory_usage_percentage": {
+                        "title": "Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "service_memory_percentage": {
+                        "title": "Service Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "disk_total": {
+                        "title": "Disk Total",
+                        "type": "integer"
+                      },
+                      "disk_usage_percentage": {
+                        "title": "Disk Usage Percentage",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "uptime",
+                      "logical_cpus",
+                      "physical_cpus",
+                      "cpu_percentages",
+                      "service_cpu_percentage",
+                      "memory_total",
+                      "memory_usage_percentage",
+                      "service_memory_percentage",
+                      "disk_total",
+                      "disk_usage_percentage"
+                    ],
+                    "title": "IntersectCoreStatus",
+                    "type": "object"
+                  },
+                  "TransferRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "focus_id": {
+                        "default": "",
+                        "description": "Assigned from the Campaign connection. Leave blank.",
+                        "pattern": "^(?:[0-9a-f]{32}|unlinked)?$",
+                        "title": "Focus Id",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "description": "Leave blank for a linked Auto Focus or the local picker. An exact completed session ID requests a folder transfer to VT ARC.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "TransferRequest",
+                    "type": "object"
+                  },
+                  "TransferResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "status": {
+                        "title": "Status",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "default": "",
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "task_id": {
+                        "default": "",
+                        "title": "Task Id",
+                        "type": "string"
+                      },
+                      "arc_path": {
+                        "default": "",
+                        "title": "Arc Path",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "status"
+                    ],
+                    "title": "TransferResult",
+                    "type": "object"
+                  }
+                },
+                "messageTraits": {
+                  "commonHeaders": {
+                    "userspaceHeaders": {
+                      "description": "ALL request/response/command messages must contain this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "campaign_id": {
+                          "description": "ID associated with a campaign",
+                          "title": "Campaign Id",
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "description": "ID associated with a specific request message and response message sequence",
+                          "title": "Request Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "destination": {
+                          "description": "destination of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Destination",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "description": "Name of capability and operation we want to call, in the format ${CAPABILITY_NAME}.${FUNCTION_NAME}",
+                          "title": "Operation Id",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "has_error": {
+                          "description": "If this value is True, the payload will contain the error message (a string)",
+                          "title": "Has Error",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "campaign_id",
+                        "request_id",
+                        "source",
+                        "destination",
+                        "created_at",
+                        "sdk_version",
+                        "operation_id"
+                      ],
+                      "title": "UserspaceMessageHeaders",
+                      "type": "object"
+                    },
+                    "eventHeaders": {
+                      "description": "ALL event messages must include this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "capability_name": {
+                          "description": "The name of the capability which emitted the event originally.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Capability Name",
+                          "type": "string"
+                        },
+                        "event_name": {
+                          "description": "The name of the event that was emitted, namespaced to the capability.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Event Name",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "source",
+                        "created_at",
+                        "sdk_version",
+                        "capability_name",
+                        "event_name"
+                      ],
+                      "title": "EventMessageHeaders",
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "id": 43822,
+            "lifecycle_last_updated": "2026-12-24T20:00:18.116001"
+          },
+          "endpoint_channel": {
+            "publish": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/TransferResult"
+                }
+              },
+              "description": "Transfer the completed folder and wait for verification, or open the local picker."
+            },
+            "subscribe": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/TransferRequest"
+                }
+              },
+              "description": "Transfer the completed folder and wait for verification, or open the local picker."
+            }
+          },
+          "manual_input_values": {
+            "session_id": ""
+          }
+        },
+        {
+          "id": "6bee8872-3254-4937-b5be-3a7f2fe01bfa",
+          "hierarchy": "renderer",
+          "capability": "Renderer",
+          "operation_id": "text-renderer",
+          "task_dependencies": [
+            "3851eeb6-25c9-4912-8d51-d9fec7fe6443"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 2060,
+            "y": 120
+          },
+          "manual_input_values": {
+            "__visualization_name": "Raman response",
+            "__visualization_config": {
+              "input_mappings": {
+                "text": {
+                  "sourceNodeId": "3851eeb6-25c9-4912-8d51-d9fec7fe6443",
+                  "sourcePath": "message"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "group_dependencies": [],
+      "objectives": [],
+      "ui_edges": [
+        {
+          "id": "bac8bc35-f5a0-47e2-9063-c86177f45281",
+          "source": "98453d74-41aa-40c1-83e8-65bf19bd1afb",
+          "target": "72c862b4-fea2-4e61-9ef5-7792a8d93874",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "isDependencyEdge": true,
+            "data_mapping": []
+          }
+        },
+        {
+          "id": "99367278-bd79-4536-966f-a0299a776487",
+          "source": "72c862b4-fea2-4e61-9ef5-7792a8d93874",
+          "target": "b24394c5-0252-4941-9fcc-57fbe7bda446",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "isDependencyEdge": true,
+            "data_mapping": []
+          }
+        },
+        {
+          "id": "4c0aea8d-2b61-41a1-b31c-7287ef7f768d",
+          "source": "b24394c5-0252-4941-9fcc-57fbe7bda446",
+          "target": "3851eeb6-25c9-4912-8d51-d9fec7fe6443",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "isDependencyEdge": true,
+            "data_mapping": []
+          }
+        },
+        {
+          "id": "22a4e533-7692-437e-917b-e729d16fca93",
+          "source": "3851eeb6-25c9-4912-8d51-d9fec7fe6443",
+          "target": "6bee8872-3254-4937-b5be-3a7f2fe01bfa",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "data_mapping": [
+              {
+                "source_parameter": "message",
+                "target_parameter": "text"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "objectives": null,
+  "inputs": [],
+  "outputs": []
+}

@@ -54,7 +54,7 @@ class RecordedSpectra(unittest.TestCase):
     def test_recorded_high_reset_and_preset_binding(self):
         # Hardware records only. A manual stream can validate the shared OFF
         # sequence, but cannot establish that a High focus search succeeded.
-        path = self.base / "laser_checks" / os.environ.get("RAMAN_HIGH_STREAM_RECORD", "high_stream") / "readback.json"
+        path = self.base / "laser_checks/raman_20261223_132343_4457e14e/readback.json"
         if not path.is_file():
             self.skipTest("Local High stream record unavailable.")
         record = json.loads(path.read_bytes())
@@ -67,8 +67,8 @@ class RecordedSpectra(unittest.TestCase):
 
     def test_recorded_stream_and_individual_low_shots(self):
         """Use original device records only. Neither file is evidence of optical output."""
-        stream = self.base / "laser_checks" / os.environ.get("RAMAN_STREAM_RECORD", "low_stream") / "readback.json"
-        search = self.base / os.environ.get("RAMAN_SHOTS_RECORD", "interrupted_shots")
+        stream = self.base / "laser_checks/raman_20261222_220527_3cc9ef7e/readback.json"
+        search = self.base / "raman_20261223_132547_6bd41bda"
         if not stream.is_file() or not search.is_dir():
             self.skipTest("Local Low stream or interrupted search unavailable.")
         low = json.loads(stream.read_bytes())
@@ -97,8 +97,8 @@ class RecordedSpectra(unittest.TestCase):
         self.assertFalse(_valid_home_start_z(-POSITION_TOLERANCE - 1))
 
     def test_pre_home_z_is_independent_of_search_stop(self):
-        recovery = self.base / "laser_checks/recovery" / os.environ.get("RAMAN_RECOVERY_RECORD", "verified_recovery")
-        search = self.base / os.environ.get("RAMAN_STOP_RECORD", "upper_stop")
+        recovery = self.base / "laser_checks/recovery/raman_20261223_135440_82dc00e3"
+        search = self.base / "raman_20261223_134257_7adb0441"
         if not recovery.is_dir() or not search.is_dir():
             self.skipTest("Recorded Z readings unavailable.")
         run = json.loads((search / "incomplete.json").read_bytes())
@@ -122,7 +122,7 @@ class RecordedSpectra(unittest.TestCase):
                 self.assertLessEqual(plan.last_count / COUNTS_PER_MM, stop)
 
     def test_recorded_upper_stop_and_off_retry(self):
-        search = self.base / os.environ.get("RAMAN_STOP_RECORD", "upper_stop")
+        search = self.base / "raman_20261223_134257_7adb0441"
         if not search.is_dir():
             self.skipTest("Interrupted continuous Low scan unavailable.")
         run = json.loads((search / "incomplete.json").read_bytes())
@@ -152,7 +152,7 @@ class RecordedSpectra(unittest.TestCase):
         self.assertFalse(retry_readback_only(steps, run["illumination"]))  # Missing stream diagnosis.
 
     def test_recorded_fine_neighbors_need_a_repeat(self):
-        folder = self.base / os.environ.get("RAMAN_NEIGHBORS_RECORD", "fine_neighbors")
+        folder = self.base / "raman_20261223_141717_3195c6dc"
         if not folder.is_dir():
             self.skipTest("Fine scan unavailable.")
         run = json.loads((folder / "incomplete.json").read_bytes())
@@ -184,7 +184,7 @@ class RecordedSpectra(unittest.TestCase):
         self.assertTrue(retry_readback_only(run["laser_steps"], run["illumination"]))
 
     def test_recorded_broad_peak_advances_to_repeat(self):
-        folder = self.base / os.environ.get("RAMAN_BROAD_RECORD", "broad_peak")
+        folder = self.base / "raman_20261223_144056_05c97d12"
         if not folder.is_dir():
             self.skipTest("Broad fine sweep unavailable.")
         run = json.loads((folder / "incomplete.json").read_bytes())
@@ -213,8 +213,8 @@ class RecordedSpectra(unittest.TestCase):
             focus.choose(fine, coarse=False)
 
     def test_measured_clean_and_retried_focus_shutdown(self):
-        cases = ((os.environ.get("RAMAN_BROAD_RECORD", "broad_peak"), True),
-                 (os.environ.get("RAMAN_EDGE_RECORD", "fine_edge"), False))
+        cases = (("raman_20261223_144056_05c97d12", True),
+                 ("raman_20261223_145600_6e9b8739", False))
         for name, clean in cases:
             with self.subTest(session=name):
                 path = self.base / name / "incomplete.json"
@@ -231,7 +231,7 @@ class RecordedSpectra(unittest.TestCase):
                     self.assertFalse(verified_low_interval(steps[:-1], record["frames"]))
 
     def test_old_preset_checks_cannot_replace_the_timed_recheck(self):
-        folder = self.base / os.environ.get("RAMAN_EARLY_RECORD", "before_off_recheck")
+        folder = self.base / os.environ.get("RAMAN_EARLY_RECORD", "raman_20261223_191508_80ef9843")
         if not folder.is_dir():
             self.skipTest("Earlier High Auto Focus record unavailable.")
         record = json.loads((folder / "illumination.json").read_bytes())
@@ -244,7 +244,7 @@ class RecordedSpectra(unittest.TestCase):
         self.assertFalse(verified_interval(steps, Power.HIGH, record["frames"], live=True))
 
     def test_high_repeat_is_kept_separate_from_shutdown(self):
-        folder = self.base / os.environ.get("RAMAN_RETRY_RECORD", "high_final_retry")
+        folder = self.base / os.environ.get("RAMAN_RETRY_RECORD", "raman_20261223_200115_5be5db6e")
         if not folder.is_dir():
             self.skipTest("High shutdown record unavailable.")
         run = json.loads((folder / "incomplete.json").read_bytes())
@@ -267,7 +267,7 @@ class RecordedSpectra(unittest.TestCase):
             self.assertIn(detail, off_summary(steps))
 
     def test_verified_recovery_exports_only_review_tables(self):
-        folder = self.base / os.environ.get("RAMAN_RETRY_RECORD", "high_final_retry")
+        folder = self.base / os.environ.get("RAMAN_RETRY_RECORD", "raman_20261223_200115_5be5db6e")
         recoveries = (self.base / "laser_checks/recovery").glob("*/previous_session.json")
         marker = next((p for p in recoveries if json.loads(p.read_bytes()).get("session_id") == folder.name), None)
         if not folder.is_dir() or not marker:
@@ -298,7 +298,7 @@ class RecordedSpectra(unittest.TestCase):
                 export_recovered_focus(root, marker.read_bytes())
 
     def test_measured_fine_edge_with_outer_coarse_neighbor(self):
-        folder = self.base / os.environ.get("RAMAN_EDGE_RECORD", "fine_edge")
+        folder = self.base / "raman_20261223_145600_6e9b8739"
         if not folder.is_dir():
             self.skipTest("Fine edge record unavailable.")
         run = json.loads((folder / "incomplete.json").read_bytes())
@@ -333,7 +333,7 @@ class RecordedSpectra(unittest.TestCase):
             select_repeat(coarse[center-1:center+2], 1, fine, targets)
 
     def test_unconfirmed_z_record(self):
-        folder = self.base / os.environ.get("RAMAN_Z_RECORD", "archived_z_search")
+        folder = self.base / "raman_20261221_163644_e42bd017"
         if not folder.is_dir():
             self.skipTest("Original partial Z sweep unavailable.")
         dark = json.loads((folder/"dark.json").read_text(encoding="utf-8"))

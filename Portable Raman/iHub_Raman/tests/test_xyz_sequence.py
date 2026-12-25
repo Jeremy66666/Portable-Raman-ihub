@@ -8,7 +8,7 @@ from tests import test_motion
 from tests.test_kdc_qt_compat import CONFIG
 
 
-X, Y, Z = (test_motion.TEST_SERIALS[a].encode() for a in "XYZ")
+X, Y, Z = (motion.SERIALS[a].encode() for a in "XYZ")
 
 
 class SequentialHomeTests(unittest.TestCase):
@@ -280,3 +280,4 @@ class SequentialHomeTests(unittest.TestCase):
         with self.assertRaisesRegex(motion.MotionError, "Home XYZ timed out"):
             self.run_group(on_axis=delay)
         self.dll.CC_Home.assert_called_once_with(X)
+

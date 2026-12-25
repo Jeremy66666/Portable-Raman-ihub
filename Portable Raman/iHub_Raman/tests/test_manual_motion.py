@@ -7,7 +7,7 @@ from raman import motion
 from tests import test_motion
 
 
-X, Y, Z = (test_motion.TEST_SERIALS[a].encode() for a in "XYZ")
+X, Y, Z = (motion.SERIALS[a].encode() for a in "XYZ")
 
 
 class ManualMotionTests(unittest.TestCase):

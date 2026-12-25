@@ -5,12 +5,9 @@ from unittest.mock import Mock, patch
 
 from raman import motion
 
-TEST_SERIALS = {"X": "27000001", "Y": "27000002", "Z": "27000003"}
-
 
 class MotionTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(motion.SERIALS, TEST_SERIALS))
         self.dll = api = Mock()
         self.counts = {s.encode(): 34555 for s in motion.SERIALS.values()}
         self.detected = b",".join(self.counts) + b","
@@ -79,10 +76,10 @@ class MotionTests(unittest.TestCase):
         self.addCleanup(self.m.close)
 
     def test_enumeration_no_open(self):
-        self.assertEqual(self.m.enumerate(), ["27000001", "27000002", "27000003"])
+        self.assertEqual(self.m.enumerate(), ["27266528", "27266445", "27266446"])
         self.dll.CC_Open.assert_not_called()
-        self.detected = b"27000001,27000003,27111111,"
-        with self.assertRaisesRegex(motion.MotionError, "27000002"):
+        self.detected = b"27266528,27266446,27111111,"
+        with self.assertRaisesRegex(motion.MotionError, "27266445"):
             self.m.connect()
         self.dll.CC_Open.assert_not_called()
 
@@ -125,17 +122,17 @@ class MotionTests(unittest.TestCase):
         self.dll.CC_StartPolling.side_effect = [True, False]
         with self.assertRaises(motion.MotionError):
             self.m.connect()
-        self.dll.CC_StopPolling.assert_called_once_with(b"27000001")
+        self.dll.CC_StopPolling.assert_called_once_with(b"27266528")
         self.assertEqual(self.dll.CC_Close.call_count, 2)
 
     def test_interlock_checks_all_axes(self):
         self.m.connect()
         for bits in (0x80000000, 0x400, 0x80000420, 0x80000401, 0x80000404, 0x80000408, 0x80000600,
                      0x80004400, 0xC0000400):
-            self.bits[b"27000002"] = bits
+            self.bits[b"27266445"] = bits
             with self.assertRaises(motion.MotionError):
                 self.m.move("Z", 1.05)
-        self.bits[b"27000002"] = 0x80000400
+        self.bits[b"27266445"] = 0x80000400
         self.age = 900
         with self.assertRaisesRegex(motion.MotionError, "USB"):
             self.m.move("Z", 1.05)
@@ -187,7 +184,7 @@ class MotionTests(unittest.TestCase):
         self.m.move("Z", 1.02)
         with self.assertRaisesRegex(motion.MotionError, "safe travel limits"):
             self.m.move("Z", 2.1)
-        self.dll.CC_MoveToPosition.assert_called_once_with(b"27000003", 35246)
+        self.dll.CC_MoveToPosition.assert_called_once_with(b"27266446", 35246)
         self.dll.CC_GetMotorParamsExt.assert_not_called()
 
     def test_no_sdk_lookup_or_stale_params_without_profile(self):
@@ -242,7 +239,7 @@ class MotionTests(unittest.TestCase):
         self.dll.CC_MoveToPosition.assert_not_called()
         self.error_counts = 1
         self.assertAlmostEqual(self.m.move("Z", 1.1), 38011 / 34554.96)
-        self.dll.CC_MoveToPosition.assert_called_once_with(b"27000003", 38010)
+        self.dll.CC_MoveToPosition.assert_called_once_with(b"27266446", 38010)
         self.dll.CC_StopImmediate.assert_not_called()
 
     def test_z825b_uses_fractional_scale_before_rounding_the_target(self):
@@ -250,7 +247,7 @@ class MotionTests(unittest.TestCase):
         # 16 mm distinguishes the nominal factor from 34,555 rounded counts/mm.
         with motion.Kinesis("unused", {a: (0, 18) for a in "XYZ"}, self.event) as stage:
             self.assertAlmostEqual(stage.move("Z", 16), 552879 / 34554.96)
-        self.dll.CC_MoveToPosition.assert_called_once_with(b"27000003", 552879)
+        self.dll.CC_MoveToPosition.assert_called_once_with(b"27266446", 552879)
 
     def test_legacy_qt_scale_is_rejected(self):
         self.motor_params = 512, 67.7734375, 1
@@ -265,7 +262,7 @@ class MotionTests(unittest.TestCase):
         self.error_counts = 200
         with self.assertRaisesRegex(motion.MotionError, "Could not confirm the X position"):
             self.m.move("X", 1.1)
-        self.dll.CC_StopImmediate.assert_called_once_with(b"27000001")
+        self.dll.CC_StopImmediate.assert_called_once_with(b"27266528")
         with self.assertRaisesRegex(motion.MotionError, "previous move"):
             self.m.move("Y", 1.1)
         self.assertEqual(self.dll.CC_MoveToPosition.call_count, 1)
@@ -280,7 +277,7 @@ class MotionTests(unittest.TestCase):
         self.dll.CC_MessageQueueSize.side_effect = no_messages
         with self.assertRaisesRegex(motion.MotionError, "timed out"):
             self.m.move("Y", 1.05)
-        self.dll.CC_StopImmediate.assert_called_once_with(b"27000002")
+        self.dll.CC_StopImmediate.assert_called_once_with(b"27266445")
 
     def test_stop_failure_is_reported(self):
         self.m.connect()
@@ -298,7 +295,7 @@ class MotionTests(unittest.TestCase):
         self.event.wait.side_effect = lambda delay: self.dll.CC_MoveToPosition.called
         with self.assertRaisesRegex(motion.MotionError, "canceled"):
             self.m.move("X", 1.05)
-        self.dll.CC_StopImmediate.assert_called_once_with(b"27000001")
+        self.dll.CC_StopImmediate.assert_called_once_with(b"27266528")
 
 
 if __name__ == "__main__":

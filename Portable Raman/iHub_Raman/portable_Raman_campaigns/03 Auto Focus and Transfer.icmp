@@ -1,16 +1,16 @@
 {
-  "id": "3aff4994-7fc5-491d-b30e-a438c434ba3c",
-  "run_id": "747c45d5-52bc-4c61-872d-eccdeb6eab62",
+  "id": "16f5ba14-2ab5-4cc2-9fab-43610c0f4474",
+  "run_id": "88d36131-0efc-434f-b34b-ee93d92408ff",
   "name": "03 Auto Focus and Transfer",
   "user": "system",
   "description": "After local review, upload the successful Auto Focus folder to VT ARC. Campaign completion only confirms the link.",
   "selected_broker_id": "2",
   "task_groups": [
     {
-      "id": "5bc25c59-1f7a-4301-8ca0-68db30fedce2",
+      "id": "d4609364-23fa-4eb6-a49a-d5408e29eee2",
       "tasks": [
         {
-          "id": "3aee73aa-2e31-405e-86bf-3ba1b9d4a4ac",
+          "id": "599099a9-0027-428f-b28d-f9fb8a6c1666",
           "hierarchy": "capability",
           "capability": "Portable_Raman",
           "operation_id": "auto_focus",
@@ -28,7 +28,7 @@
             "created_at": "2026-12-21T17:50:48.114760",
             "broker_id": 2,
             "service_id": 16,
-            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "last_lifecycle_message": "2026-12-23T22:47:29.185518",
             "lifecycle_error": null,
             "lifecycle_error_at": null,
             "endpoints_schema": {
@@ -315,7 +315,7 @@
               }
             },
             "id": 36000,
-            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+            "lifecycle_last_updated": "2026-12-23T22:47:29.207427"
           },
           "endpoint_channel": {
             "publish": {
@@ -347,12 +347,12 @@
           }
         },
         {
-          "id": "b2c02a1f-fc82-4350-878e-3df6a25b48e9",
+          "id": "0b57261e-db48-499c-8626-3fdcdc0344c6",
           "hierarchy": "capability",
           "capability": "Globus_Transfer",
           "operation_id": "globus_transfer",
           "task_dependencies": [
-            "3aee73aa-2e31-405e-86bf-3ba1b9d4a4ac"
+            "599099a9-0027-428f-b28d-f9fb8a6c1666"
           ],
           "event_name": null,
           "input": null,
@@ -364,10 +364,10 @@
           },
           "capability_metadata": {
             "name": "Globus_Transfer",
-            "created_at": "2026-12-21T17:50:48.114760",
+            "created_at": "2026-12-23T22:46:29.210929",
             "broker_id": 2,
             "service_id": 17,
-            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "last_lifecycle_message": "2026-12-23T22:47:29.202566",
             "lifecycle_error": null,
             "lifecycle_error_at": null,
             "endpoints_schema": {
@@ -655,8 +655,8 @@
                 }
               }
             },
-            "id": 36001,
-            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+            "id": 43822,
+            "lifecycle_last_updated": "2026-12-23T22:47:29.240499"
           },
           "endpoint_channel": {
             "publish": {
@@ -691,12 +691,12 @@
           }
         },
         {
-          "id": "74fecd7d-e156-4e30-b246-5ceacd2bf350",
+          "id": "21e39001-6f96-4c31-b3ea-cae59eba7517",
           "hierarchy": "renderer",
           "capability": "Renderer",
           "operation_id": "text-renderer",
           "task_dependencies": [
-            "b2c02a1f-fc82-4350-878e-3df6a25b48e9"
+            "0b57261e-db48-499c-8626-3fdcdc0344c6"
           ],
           "event_name": null,
           "input": null,
@@ -711,7 +711,7 @@
             "__visualization_config": {
               "input_mappings": {
                 "text": {
-                  "sourceNodeId": "b2c02a1f-fc82-4350-878e-3df6a25b48e9",
+                  "sourceNodeId": "0b57261e-db48-499c-8626-3fdcdc0344c6",
                   "sourcePath": "message"
                 }
               }
@@ -723,9 +723,9 @@
       "objectives": [],
       "ui_edges": [
         {
-          "id": "48521171-0a46-4515-a3fc-03f9194bc0e5",
-          "source": "3aee73aa-2e31-405e-86bf-3ba1b9d4a4ac",
-          "target": "b2c02a1f-fc82-4350-878e-3df6a25b48e9",
+          "id": "3bc72b2e-e848-4fc9-a883-77652178a3bf",
+          "source": "599099a9-0027-428f-b28d-f9fb8a6c1666",
+          "target": "0b57261e-db48-499c-8626-3fdcdc0344c6",
           "sourceHandle": "output-right",
           "targetHandle": "input-left",
           "data": {
@@ -735,9 +735,9 @@
           }
         },
         {
-          "id": "02fec352-6ce9-4180-99da-fe7afaaf428e",
-          "source": "b2c02a1f-fc82-4350-878e-3df6a25b48e9",
-          "target": "74fecd7d-e156-4e30-b246-5ceacd2bf350",
+          "id": "a9b733aa-ef73-48be-92ed-cafdaecdb5e4",
+          "source": "0b57261e-db48-499c-8626-3fdcdc0344c6",
+          "target": "21e39001-6f96-4c31-b3ea-cae59eba7517",
           "sourceHandle": "output-right",
           "targetHandle": "input-left",
           "data": {

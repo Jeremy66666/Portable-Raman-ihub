@@ -69,7 +69,7 @@ public sealed class Hamamatsu
                 // The SDK owner holds this across initialize, close and
                 // uninitialize, even if its Python caller has timed out.
                 bool owner;
-                using (var lease = new Mutex(true, @"Local\PCL_C15471_" + Environment.GetEnvironmentVariable("RAMAN_SENSOR_SERIAL") + "_SDK", out owner)) {
+                using (var lease = new Mutex(true, @"Local\PCL_C15471_823OK002_SDK", out owner)) {
                     if (!owner) throw new InvalidOperationException("Raman SDK still in use. Check shutdown.");
                     try {
                         instrument = new Hamamatsu();

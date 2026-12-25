@@ -1,16 +1,16 @@
 {
-  "id": "6934826d-fe7b-454e-91f0-98307501a969",
-  "run_id": "c25d1169-2990-4de9-8549-a4b2c0a64836",
+  "id": "05442d24-84a8-4dec-8e6e-068a66732b65",
+  "run_id": "b12fd5c1-86be-4f57-897a-b4cd9d145d9c",
   "name": "00 Open Raman Controller",
   "user": "system",
   "description": "Show the Raman Controller on the instrument PC. This does not open USB devices, start a scan, move a stage or change laser power. Run once per request.",
   "selected_broker_id": "2",
   "task_groups": [
     {
-      "id": "8d9f7d00-f26b-4456-aec3-9e91c1e48543",
+      "id": "7d5a6efb-3026-4553-8d15-91b682e97e85",
       "tasks": [
         {
-          "id": "61fa796b-d082-4799-86f2-0445ca9eeca7",
+          "id": "0dff2b55-724f-4e36-ba36-1d5ca8e22579",
           "hierarchy": "capability",
           "capability": "Portable_Raman",
           "operation_id": "open_controller",
@@ -28,7 +28,7 @@
             "created_at": "2026-12-21T17:50:48.114760",
             "broker_id": 2,
             "service_id": 16,
-            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "last_lifecycle_message": "2026-12-23T22:47:29.185518",
             "lifecycle_error": null,
             "lifecycle_error_at": null,
             "endpoints_schema": {
@@ -315,7 +315,7 @@
               }
             },
             "id": 36000,
-            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+            "lifecycle_last_updated": "2026-12-23T22:47:29.207427"
           },
           "endpoint_channel": {
             "publish": {
@@ -344,12 +344,12 @@
           }
         },
         {
-          "id": "d60286dd-e1a2-4409-ad82-a8ccd107497f",
+          "id": "63aad618-c60b-4af4-a104-64198135f99f",
           "hierarchy": "renderer",
           "capability": "Renderer",
           "operation_id": "text-renderer",
           "task_dependencies": [
-            "61fa796b-d082-4799-86f2-0445ca9eeca7"
+            "0dff2b55-724f-4e36-ba36-1d5ca8e22579"
           ],
           "event_name": null,
           "input": null,
@@ -364,7 +364,7 @@
             "__visualization_config": {
               "input_mappings": {
                 "text": {
-                  "sourceNodeId": "61fa796b-d082-4799-86f2-0445ca9eeca7",
+                  "sourceNodeId": "0dff2b55-724f-4e36-ba36-1d5ca8e22579",
                   "sourcePath": "message"
                 }
               }
@@ -376,9 +376,9 @@
       "objectives": [],
       "ui_edges": [
         {
-          "id": "2e8c8b7e-797d-423f-b5d4-e474e6d1974e",
-          "source": "61fa796b-d082-4799-86f2-0445ca9eeca7",
-          "target": "d60286dd-e1a2-4409-ad82-a8ccd107497f",
+          "id": "7d097d8b-18de-4da6-b9b5-c9749a5cf492",
+          "source": "0dff2b55-724f-4e36-ba36-1d5ca8e22579",
+          "target": "63aad618-c60b-4af4-a104-64198135f99f",
           "sourceHandle": "output-right",
           "targetHandle": "input-left",
           "data": {

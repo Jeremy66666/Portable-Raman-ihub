@@ -3,12 +3,11 @@ from contextlib import contextmanager
 import _winapi as win
 
 from .start_services import PROJECT_PATH
-from .devices import SPECTROMETER
 
 PROJECT = "http://localhost:8080" + PROJECT_PATH
-STATION = r"Local\PCL_Raman_" + SPECTROMETER
+STATION = r"Local\PCL_Raman_823OK002"
 # Held by the device owner through USB2_uninitialize, even after a UI timeout.
-SDK = r"Local\PCL_C15471_" + SPECTROMETER + "_SDK"
+SDK = r"Local\PCL_C15471_823OK002_SDK"
 LAUNCHER = STATION + "_Launcher"
 ONLINE = STATION + "_Online"
 RESTORE = STATION + "_Restore"

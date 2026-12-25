@@ -12,7 +12,7 @@ DESKTOP = Path(r"D:\Program Files\Docker\Docker Desktop.exe")
 PLATFORM = Path(r"D:\PCL\PCL_iHub_Local\platform")
 ROOT = Path(__file__).resolve().parents[2]
 STACK = ROOT / "Portable_Raman_Docker"
-PROJECT_PATH = "/hub/project/00000000-0000-4000-8000-000000000001"
+PROJECT_PATH = "/hub/project/40141b93-9f9a-4925-91e1-b34b93fc10b5"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # The existing Nginx server resolves these shared upstreams on startup.

@@ -7,19 +7,70 @@ from uuid import UUID
 import bind_campaigns as campaigns
 
 
-def seed():
+def seed(*extra_raman_operations):
     def node(name, service_id, *methods):
         endpoints = {op: {"publish": {"message": {"payload": {"$ref": "#/components/schemas/Reply"}}},
                           "description": op} for op in methods}
         metadata = {"name": name, "service_id": service_id, "broker_id": 42,
                     "endpoints_schema": {"endpoints": endpoints}}
         return {"capability": name, "operation_id": methods[0], "capability_metadata": metadata}
-    tasks = [node("Portable_Raman", 35, "open_controller", "auto_focus"),
+    tasks = [node("Portable_Raman", 35, "open_controller", "auto_focus", *extra_raman_operations),
              node("Globus_Transfer", 36, "globus_transfer")]
     return {"id": "original", "selected_broker_id": "42", "task_groups": [{"tasks": tasks}]}
 
 
 class BindingTests(unittest.TestCase):
+    def test_calibrated_scan_templates_have_only_direct_dependencies(self):
+        doc = seed("calibration", "line_scan", "grid_scan")
+        node = doc["task_groups"][0]["tasks"][0]
+        node.update(operation_id="line_scan", manual_input_values={"session_id": "previous-run"})
+        broker, metadata = campaigns.site_binding(doc)
+        docs = campaigns.documents(broker, metadata)
+        self.assertEqual([d["name"][:2] for d in docs], ["00", "01", "02", "03", "04", "05"])
+        ids = set()
+        for scan, document in zip(("line_scan", "grid_scan"), docs[4:]):
+            self.assertNotIn("previous-run", json.dumps(document))
+            group, = document["task_groups"]
+            tasks = group["tasks"]
+            self.assertEqual([task["operation_id"] for task in tasks],
+                             ["calibration", "auto_focus", scan, "globus_transfer", "text-renderer"])
+            self.assertEqual(tasks[0]["task_dependencies"], [])
+            self.assertEqual(len(group["ui_edges"]), 4)
+            for src, dst, edge in zip(tasks, tasks[1:], group["ui_edges"]):
+                self.assertNotIn(src["id"], ids)
+                ids.add(src["id"])
+                self.assertEqual(dst["task_dependencies"], [src["id"]])
+                self.assertEqual((edge["source"], edge["target"]), (src["id"], dst["id"]))
+                self.assertLess(src["ui_position"]["x"], dst["ui_position"]["x"])
+                owner = "Globus_Transfer" if src["operation_id"] == "globus_transfer" else "Portable_Raman"
+                self.assertEqual(src["capability_metadata"], metadata[owner])
+                endpoints = metadata[owner]["endpoints_schema"]["endpoints"]
+                self.assertEqual(src["endpoint_channel"], endpoints[src["operation_id"]])
+                if dst["hierarchy"] == "capability":
+                    self.assertTrue(edge["data"]["isDependencyEdge"])
+                    self.assertEqual(edge["data"]["data_mapping"], [])
+            self.assertEqual(tasks[-2]["manual_input_values"], {"session_id": ""})
+            renderer = tasks[-1]["manual_input_values"]["__visualization_config"]
+            self.assertEqual(renderer["input_mappings"]["text"],
+                             {"sourceNodeId": tasks[-2]["id"], "sourcePath": "message"})
+
+    def test_only_generate_scan_templates_for_available_endpoints(self):
+        for extra, numbers in [(("line_scan", "grid_scan"), []), (("calibration",), []),
+                               (("calibration", "line_scan"), ["04"]),
+                               (("calibration", "grid_scan"), ["05"])]:
+            with self.subTest(extra=extra):
+                docs = campaigns.documents(*campaigns.site_binding(seed(*extra)))
+                self.assertEqual([doc["name"][:2] for doc in docs[4:]], numbers)
+        broker, metadata = campaigns.site_binding(seed("calibration", "grid_scan"))
+        metadata["Portable_Raman"]["endpoints_schema"]["endpoints"]["grid_scan"] = None
+        with self.assertRaisesRegex(ValueError, "grid_scan"):
+            campaigns.documents(broker, metadata)
+
+    def test_extra_model_does_not_change_acquisition_templates(self):
+        doc = seed()
+        doc["task_groups"][0]["tasks"].append({"capability": "Machine_Learning", "operation_id": "cnn"})
+        self.assertEqual(campaigns.site_binding(doc), campaigns.site_binding(seed()))
+
     def test_three_independent_documents(self):
         broker, metadata = campaigns.site_binding(seed())
         ids = set()

@@ -71,7 +71,7 @@ class CalibrationRecords(unittest.TestCase):
         self.assertEqual(calibration.apply_axis(self.base, None), self.base)
 
     def test_reject_weak_records(self):
-        folder = self.records/os.environ.get("RAMAN_Z_RECORD", "archived_z_search")
+        folder = self.records/"raman_20261221_163644_e42bd017"
         if not folder.is_dir():
             self.skipTest("Original incomplete Z search unavailable.")
         dark = json.loads((folder/"dark.json").read_text(encoding="utf-8"))
