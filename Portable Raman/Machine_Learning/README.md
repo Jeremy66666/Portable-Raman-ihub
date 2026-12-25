@@ -1,51 +1,82 @@
-# Portable Raman 机器学习
+# Portable Raman machine learning
 
-从 iHub 的 **+ → Services → MACHINE LEARNING → Machine_Learning** 选择模型。输入已完成实验的 `session_id`，例如从本机 `sessions` 复制文件夹名。将输出 `message` 连到 Text 查看结果。也可以直接从 Auto Focus、Line Scan、Grid Scan 或 Globus Transfer 连线，留空 ID 使用上游返回的那次实验。
+In iHub, open **+ → Services → MACHINE LEARNING → Machine_Learning** and select a model. Connect its `message` output to **Text** to view the results.
 
-## 用一次采集比较四个模型
+You can supply the measurement in either of two ways.
 
-打开 [06 Baseline vs V2](../iHub_Raman/portable_Raman_campaigns/06%20Baseline%20vs%20V2.icmp)，在 `baseline_compare` 填写已完成的会话目录名。运行后打开 **Text → Preview**。逐点明细保存在本机 `Machine_Learning/comparisons/`，每个测量点对应四行。单独运行此模板不会触发采集、上传或训练。
+- **Saved session** — Copy the complete folder name from the local `sessions/` directory into `session_id`.
+- **Connected campaign** — Connect Auto Focus, Line Scan, Grid Scan, or Globus Transfer directly to the model. Leave `session_id` blank to use the session returned by that step.
 
-| 入口 | 模型 |
+## Compare four models on one scan
+
+Open [06 Baseline vs V2](../iHub_Raman/portable_Raman_campaigns/06%20Baseline%20vs%20V2.icmp). Enter a completed session's folder name in `baseline_compare`, run the campaign, and open **Text → Preview**. The comparison saves a local CSV in `Machine_Learning/comparisons/` with four rows per measurement point, one per model. Running this template on its own does not start a scan, upload data, or train a model.
+
+| Endpoint | Model |
 | --- | --- |
-| `pca_svm_v2` | [PCA-SVM V2.1](../iHub_Raman/raman/ml_v2.py)，使用峰特征和参考谱投影 |
-| `baseline_pca_svm` | PCA-SVM 对照 |
-| `baseline_cnn` | DeepCNN 对照 |
-| `baseline_ramanformer` | RamanFormer 对照 |
+| `pca_svm_v2` | [PCA-SVM V2.1](../iHub_Raman/raman/ml_v2.py) with peak features and projections onto reference spectra |
+| `baseline_pca_svm` | PCA-SVM baseline |
+| `baseline_cnn` | DeepCNN baseline |
+| `baseline_ramanformer` | RamanFormer baseline |
 
-四个模型共用 V2 预处理和质控。程序核对会话保存的波数轴与校准，按像素扣暗并校正基线，再对齐到 330–3200 cm⁻¹ 的网格，间隔 2 cm⁻¹。通过质控后各组分以 0.50 为候选阈值。`UNKNOWN` 表示没有分数过阈值，`REJECTED` 表示未通过共用质控。拒判行的原始分数只供排查。计算准确率需要独立的样品真值。
+All four models share the V2 preprocessing and quality checks. The pipeline verifies the saved Raman shift axis against the session's calibration, subtracts the dark frame pixel by pixel, and corrects the baseline. It then interpolates each spectrum onto a grid from 330 to 3200 cm⁻¹ in steps of 2 cm⁻¹.
 
-在已配置的工作站上，从 Portable Raman 目录用 PowerShell 运行同一比较程序，替换示例会话名即可。
+For spectra that pass the checks, the comparison reports each component with a score of **0.50 or higher** as a candidate.
+
+| Result | Interpretation |
+| --- | --- |
+| `UNKNOWN` | The spectrum passed the checks, but no component reached the threshold. |
+| `REJECTED` | The spectrum failed a shared quality check. Use any raw scores on that row for troubleshooting only. |
+
+Measuring classification accuracy requires independently verified sample labels.
+
+### Run the comparison from PowerShell
+
+On a configured workstation, start in the `Portable Raman` directory and replace the placeholder with the full session folder name.
 
 ```powershell
 Set-Location -LiteralPath '.\iHub_Raman'
-$id = '替换为完整的会话目录名'
+$id = 'REPLACE_WITH_FULL_SESSION_FOLDER_NAME'
 & '..\Portable_Raman_Environment\Scripts\python.exe' -B -E -s -X utf8 -c "from pathlib import Path; import sys; from raman.machine_learning import compare; print(compare(Path('../sessions'), sys.argv[1])['message'])" $id
 ```
 
-[V2.1 训练](../iHub_Raman/train_pca_v2.py)和[基线训练](../iHub_Raman/train_baselines.py)使用本地参考数据。两个神经网络使用[固定版本的上游实现](https://github.com/asineesh/Benchmark_Raman_DeepLearning/tree/56b715e0dddcd3ef356777e3e539c14a19a7a0ca/models)，保留 [MIT 许可](../iHub_Raman/raman/benchmark_raman/LICENSE)。推理时程序会校验模型文件的哈希值。V2.1 需要 `models/pca_svm_v2_1/model.joblib`，四模型比较还需要 `models/literature_v1/` 下的 `pca_svm.joblib`、`deepcnn.pt` 和 `ramanformer.pt`。
+### Training and model files
 
-## 归档模型
+The [V2.1 training script](../iHub_Raman/train_pca_v2.py) and [baseline training script](../iHub_Raman/train_baselines.py) use local reference data. The two neural network baselines use [pinned upstream implementations](https://github.com/asineesh/Benchmark_Raman_DeepLearning/tree/56b715e0dddcd3ef356777e3e539c14a19a7a0ca/models) and retain the [MIT license](../iHub_Raman/raman/benchmark_raman/LICENSE).
 
-| 模型 | 归档版本 | 本地源代码 |
+The inference code verifies model file hashes. Paths below are relative to `Machine_Learning/`.
+
+- V2.1 requires `models/pca_svm_v2_1/model.joblib`.
+- The four-model comparison also requires `pca_svm.joblib`, `deepcnn.pt`, and `ramanformer.pt` in `models/literature_v1/`.
+
+## Archived models
+
+| Endpoint | Archived version | Local source directories |
 | --- | --- | --- |
-| `pca_svm` | SVM4 v7 多标签分支。四个权重文件与 v5 相同，沿用归档的去重路径 | `source/pca_svm/training/` · `source/pca_svm/inference/` |
-| `cnn` | CNN3_1，SE-ResNet1D v3 mixture | `source/cnn/training/` · `source/cnn/inference/` |
-| `transformer` | Transformer5_1，ViT-1D v2 mixture | `source/transformer/training/` · `source/transformer/inference/` |
+| `pca_svm` | SVM4 v7 multilabel branch. Its four weight files match v5, so it uses the archive's shared copy. | `source/pca_svm/training/` and `source/pca_svm/inference/` |
+| `cnn` | CNN3_1, SE-ResNet1D v3 mixture model | `source/cnn/training/` and `source/cnn/inference/` |
+| `transformer` | Transformer5_1, ViT-1D v2 mixture model | `source/transformer/training/` and `source/transformer/inference/` |
 
-公开仓库包含 [iHub 接口](../iHub_Raman/raman/machine_learning.py)、[推理程序](../iHub_Raman/raman/ml_infer.py)和[整理工具](../iHub_Raman/organize_ml.py)。表格中的路径是本机目录。本目录不包含模型权重、研究数据、训练笔记本和历史脚本。运行推理需要先在本机准备对应的模型与环境。
+The public repository includes the [iHub interface](../iHub_Raman/raman/machine_learning.py), [archived inference worker](../iHub_Raman/raman/ml_infer.py), and [archive organizer](../iHub_Raman/organize_ml.py). The directories in the table are local to the workstation. This repository directory excludes model weights, research data, training notebooks, and historical scripts. Set up the local environment and the required model files before running inference.
 
-### 归档模型的数据和输出
+### Inputs and results
 
-只分析已完成的 Auto Focus、Grid 或 1D 实测数据。每个测量点取最终光谱，Auto Focus 使用独立复测帧。每帧减去同一次采集的暗谱，去掉前 90 个像素后保留 1958 个值，按原模型处理基线和归一化。低信号会显示拒判原因，PCA-SVM 另检查重建误差。
+The archived models accept completed instrument sessions from Auto Focus, Grid Scan, or 1D Scan. They use the final spectrum at each position. For Auto Focus, this is the independent repeat measurement.
 
-三个分数依次对应 R6G、Methylene Blue（亚甲蓝）和 Adenine。各自达到 0.40 即标出该候选组分，无组分过阈值时显示 UNKNOWN。分数仅供研究，不代表浓度或已验证的化学鉴定。不同位置分开报告。对焦标准样品可能不属于训练类别。
+The pipeline subtracts the dark frame from the same session, discards the first 90 pixels, and keeps 1,958 values. It then applies the original model's baseline correction and normalization. The output explains any rejection for low signal. PCA-SVM also checks reconstruction error.
 
-## 文件说明
+The three scores at each position correspond to R6G, methylene blue, and adenine, in that order. The archived models report each component scoring **0.40 or higher** as a candidate. If none reaches the threshold, the result is `UNKNOWN`. Focus standards may fall outside the training classes. Use these scores for research only. They do not establish concentrations or validate chemical identities.
 
-- `index.csv` 列出整理后的相对路径、原件路径和 SHA-256。`../Portable_Raman_Reference_Data/Research_20261027/Analysis/` 保留所有原件、旧权重和数据集。
-- `source/` 保留历史脚本与笔记本。原有硬编码路径、训练副作用及实验版本未改动。纯物质和其他变体放在各模型的 variants 中。请在独立环境中复现实验。
-- `benchmark/` 是旧 Figure 4 评测入口，使用独立数据划分和 0.50 阈值。历史结果有不同版本，切勿混合统计。基准脚本沿用原项目的数据目录要求。
-- `models/` 保存各版本的推理权重及配置文件。iHub 通过 [machine_learning.py](../iHub_Raman/raman/machine_learning.py) 调用本机独立推理进程。
+## Local files and setup
 
-从已有归档恢复时，在 Portable Raman 目录用控制器 Python 运行 `iHub_Raman/organize_ml.py`。用 Python 3.14 创建 `Machine_Learning/.venv`，在该环境中安装 `requirements.txt`。整理工具保留原件，遇到工作副本有改动时停止并列出冲突。
+| Path | Contents |
+| --- | --- |
+| `index.csv` | Relative paths, original paths, and SHA-256 hashes. The original files, historical weights, and datasets remain in `../Portable_Raman_Reference_Data/Research_20261027/Analysis/`. |
+| `source/` | Historical scripts and notebooks, including their original hard-coded paths, training side effects, and experiment versions. Each model's `variants/` directory holds pure-substance and other variants. Reproduce these experiments in an isolated environment. |
+| `benchmark/` | The archived Figure 4 evaluation uses a separate data split and a 0.50 threshold. Keep results from different versions separate. The scripts expect the original project's data layout. |
+| `models/` | Inference weights and configuration files for each version. iHub launches a separate local inference process through [machine_learning.py](../iHub_Raman/raman/machine_learning.py). |
+
+To restore the local setup from an existing archive, start in the `Portable Raman` directory.
+
+1. Run `iHub_Raman/organize_ml.py` with the controller's Python interpreter. The organizer preserves the originals. If a working copy has changed, it stops and lists the conflicts.
+2. Use Python 3.14 to create `Machine_Learning/.venv`.
+3. Install the packages in `Machine_Learning/requirements.txt` into that environment.
