@@ -2,3 +2,6 @@
 !.gitignore
 !README.md
 !requirements.txt
+!/experiments/
+!/experiments/pure_300ms_20261227/
+!/experiments/pure_300ms_20261227/train_pure_300ms.py

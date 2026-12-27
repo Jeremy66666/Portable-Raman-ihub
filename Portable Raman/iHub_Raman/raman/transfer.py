@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .pcl_globus import PclError, PclTransfer as _client, image_id
+from .session_names import AUTO_ID, SESSION_ID, valid_session
 
 
 DESTINATION = "/pcl_photonics/Portable-Raman/"
@@ -25,7 +26,6 @@ ARC = "8e804f3a-5bac-4b6d-9836-bcd5b9c133ec"
 CONFIG = Path(__file__).resolve().parents[2] / "Portable_Raman_Config" / "globus.local.json"
 STAGING = Path(r"D:\PCL\PCL_Data")
 RECEIPT = "globus_folder_receipt.json"
-SESSION_ID = re.compile(r"raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8}")
 _BUSY = threading.Lock()
 
 
@@ -172,10 +172,12 @@ def _scan_light(session, data):
 
 def _measurement(session):
     """Read the completion marker without loading spectra on the desktop thread."""
-    _require(SESSION_ID.fullmatch(session.name) and session.is_dir() and not _link(session)
+    _require(valid_session(session.name) and session.is_dir() and not _link(session)
              and not _link(session.parent), "Invalid Raman session folder.")
     _require(not os.path.lexists(session / "incomplete.json"), "Incomplete measurements stay local.")
     manual = session.parent.name == "laser_checks"
+    if manual:
+        _require(AUTO_ID.fullmatch(session.name), "Invalid manual session ID.")
     marker = session / ("readback.json" if manual else "completion.json")
     first = _regular(marker)
     data = json.loads(marker.read_text(encoding="utf-8-sig"))
@@ -188,6 +190,9 @@ def _measurement(session):
         return "Single Scan", marker, first, data
     _require(data.get("status") == "COMPLETED" and data.get("simulated") is False
              and data.get("session_id") == session.name, "Only completed instrument scans can be uploaded.")
+    if not AUTO_ID.fullmatch(session.name):
+        _require(data.get("scan_type") in ("line_scan", "grid_scan")
+                 and data["plan"].get("scan_name") == session.name, "Invalid named scan record.")
     if "scan_type" in data:
         kind = {"line_scan": "Line Scan", "grid_scan": "Grid Scan"}.get(data["scan_type"])
         plan = data["plan"]
@@ -214,7 +219,7 @@ def _measurement(session):
                          and 0 < ref["clearance"] < ref["manual_z_mm"] < ref["maximum"],
                          "Invalid manual line record.")
         else:
-            _require(SESSION_ID.fullmatch(ref["session_id"]) and ref["session_id"] != session.name
+            _require(AUTO_ID.fullmatch(ref["session_id"]) and ref["session_id"] != session.name
                      and 0 < ref["confirmed_z_mm"] <= ref["maximum"], "Invalid linked scan record.")
         _require(kind and "zero_search" not in data and plan["operation"] == data["scan_type"]
                  and type(data.get("point_count")) is int and data["point_count"] == points
@@ -228,7 +233,7 @@ def _measurement(session):
 
 def _unconfirmed_files(session):
     """Explicit archival only. A clean negative focus result is never a completed scan."""
-    _require(SESSION_ID.fullmatch(session.name) and session.is_dir() and not _link(session)
+    _require(AUTO_ID.fullmatch(session.name) and session.is_dir() and not _link(session)
              and not _link(session.parent) and session.parent.name == "sessions"
              and not os.path.lexists(session.parent / "laser_checks/manual_pending.json"),
              "Check the real session directory and shutdown record.")
@@ -361,7 +366,7 @@ def _check_legacy(session, unconfirmed=False):
 
 
 def _summary(session):
-    kind, _, _, _ = _measurement(session)
+    kind, _, stamp, _ = _measurement(session)
     status, task = "READY", ""
     receipt = session / RECEIPT
     if os.path.lexists(receipt):
@@ -378,12 +383,12 @@ def _summary(session):
                  "Check the local Globus folder receipt.")
     elif _check_legacy(session):
         status = "ZIP ONLY"
-    return dict(folder=session, kind=kind, status=status, task_id=task)
+    return stamp[1], dict(folder=session, kind=kind, status=status, task_id=task)
 
 
 def results(root, session_id=""):
     """List locally finished runs or select exactly one. Never accept a path from iHub."""
-    _require(not session_id or SESSION_ID.fullmatch(session_id), "Use a Raman session ID, not a path.")
+    _require(not session_id or valid_session(session_id), "Use a Raman session ID, not a path.")
     if not root.is_dir():
         _require(not session_id, "No local Raman sessions.")
         return []
@@ -392,8 +397,8 @@ def results(root, session_id=""):
     for parent in (root, root / "laser_checks"):
         if not parent.is_dir() or _link(parent):
             continue
-        for folder in ([parent / session_id] if session_id else parent.glob("raman_*")):
-            if not SESSION_ID.fullmatch(folder.name) or not folder.is_dir():
+        for folder in ([parent / session_id] if session_id else parent.iterdir()):
+            if not valid_session(folder.name) or not folder.is_dir():
                 continue
             try:
                 row = _summary(folder)
@@ -404,7 +409,7 @@ def results(root, session_id=""):
             _require(folder.name not in found, "Duplicate Raman session ID. Check the local folders.")
             found[folder.name] = row
     _require(not session_id or found, "No completed measurement with that session ID.")
-    return [found[key] for key in sorted(found, reverse=True)]
+    return [row for _, row in sorted(found.values(), key=lambda pair: pair[0], reverse=True)]
 
 
 def _digest(path):

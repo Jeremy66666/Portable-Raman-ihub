@@ -26,6 +26,7 @@ DATA = ROOT.parent / "sessions"
 AXIS = json.loads((ROOT / "raman/axis.json").read_text(encoding="utf-8"))
 ID = ("C15471", SPECTROMETER)
 AXES = "XYZ"
+XY_CLIP_WARNING_LIMIT = 10  # Per light frame. Never changes raw clipping or safety checks.
 
 
 def save(path, data):
@@ -112,6 +113,21 @@ class Plan:
 
 
 DEMO = Plan(dict(X=6., Y=8., Z=4.), {a:[1.,12.] for a in AXES}, 2, 2, .05, .05, .08, 3.7)
+
+
+def check_light_frame(raw, info, *, fixed_xy, label):
+    """A valid full-scale XY sample is clipped data, never evidence for focus."""
+    peak = max(raw)
+    limit = info["saturation"]
+    if peak > limit or peak > 65535:
+        raise RuntimeError(f"Invalid detector count. {label} stopped.")
+    if peak < limit:
+        return False
+    if not fixed_xy or limit != 65535 or info.get("adc_bits") != 16:
+        raise RuntimeError(f"Spectrum saturated. {label} stopped.")
+    if len(raw) != 2048 or any(type(v) is not int or not 0 <= v <= limit for v in raw):
+        raise RuntimeError(f"Invalid detector frame. {label} stopped.")
+    return True
 
 
 def focus_trace_row(name, data):
@@ -207,6 +223,10 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
     folder.mkdir(parents=True, exist_ok=False)
     started = timestamp()
     focus_count = point_count = 0
+    saturated_points = []
+    warning_points = []
+    xy_quality = dict(saturated_points=saturated_points, saturation_warning_points=warning_points,
+                      saturation_warning_limit=XY_CLIP_WARNING_LIMIT)
     wanted = dict(plan.origin)
     zero = isinstance(plan, zero_focus.ZeroPlan)
     linked = isinstance(plan, ScanPlan)
@@ -306,22 +326,42 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
         read_position(position)
         if light is None and not simulated and focus_count == 0 and point_count == 0:
             report(message=f"First {preset} frame received. Laser OFF readback verified.")
-        if max(raw) >= sensor.info["saturation"]:
-            raise RuntimeError("Spectrum saturated. Scan stopped.")
+        clipped = check_light_frame(raw, sensor.info, fixed_xy=linked and phase == "point", label="Scan")
         operation = f"Evaluate {phase} spectrum at Z {position['Z']:.5f} mm"
         # Use exactly the same detector pixels and score as before calibration.
         # A constant shift changes band labels, never the focus decision.
-        measured = focus.measure(AXIS, raw, dark)
         offset = axis[0] - AXIS[0]
-        metrics = measured.summary()
-        if metrics["strongest_cm_1"] is not None:
-            metrics["strongest_cm_1"] += offset
+        pixels = []
+        warn = False
+        if clipped:
+            measured = None
+            pixels = [i for i, v in enumerate(raw) if v == sensor.info["saturation"]]
+            warn = len(pixels) > XY_CLIP_WARNING_LIMIT
+            metrics = dict(detected=False, score=None, snr=None, prominence_counts=None,
+                           area_counts_cm_1=None, noise_counts=None, peak_count=0,
+                           strongest_cm_1=None, reason="ADC saturation")
+            peaks = []
+            evidence = "Saved"
+            if warn:
+                evidence = (f"SATURATED · raw max {sensor.info['saturation']} · {len(pixels)} clipped "
+                            f"pixels · first at {axis[pixels[0]]:.1f} cm⁻¹ · saved for review")
+        else:
+            measured = focus.measure(AXIS, raw, dark)
+            metrics = measured.summary()
+            if metrics["strongest_cm_1"] is not None:
+                metrics["strongest_cm_1"] += offset
+            peaks = [dict(asdict(peak), shift=peak.shift+offset) for peak in measured.peaks]
+            evidence = (f"Score {measured.score:.1f}  ·  SNR {measured.snr:.1f}"
+                        if measured.peaks else "No supported peak")
         mode = ("manual_fixed_z" if plan.manual else "linked_fixed_z") if linked else focus.MODE
         data = dict(utc=timestamp(), session_id=folder.name, phase=phase, simulated=simulated, position_mm=position,
-                    score=measured.score, noise=measured.noise, counts=raw, xy_index=point_count+1,
+                    score=metrics["score"], noise=metrics["noise_counts"], counts=raw, xy_index=point_count+1,
                     focus_mode=mode, algorithm=focus.VERSION, focus_metrics=metrics,
-                    shift_offset_cm_1=offset,
-                    peaks=[dict(asdict(peak), shift=peak.shift+offset) for peak in measured.peaks])
+                    shift_offset_cm_1=offset, peaks=peaks)
+        if linked:
+            data.update(saturated=clipped, saturated_pixels=pixels,
+                        saturated_pixel_count=len(pixels), saturation_warning=warn,
+                        raw_max=max(raw), adc_limit=sensor.info["saturation"])
         if light is not None:
             data.update(illumination=plan.illumination_mode, **plan.preset.metadata, integration_ms=plan.integration_ms,
                         stream_frame=light.count, sdk_enabled_during_capture=True,
@@ -351,10 +391,12 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
             focus_count += 1
             name = f"focus_{focus_count:04d}.json"
         save(folder/name, data)
+        if clipped:
+            saturated_points.append(point_count)
+        if warn:
+            warning_points.append(point_count)
         if zero:
             trace.append(focus_trace_row(name, data))
-        evidence = (f"Score {measured.score:.1f}  ·  SNR {measured.snr:.1f}"
-                    if measured.peaks else "No supported peak")
         report(message=f"XY {data['xy_index']}/{plan.nx*plan.ny}  ·  {phase}  ·  Z {position['Z']:.5f} mm"
                        f"  ·  {evidence}",
                point=point_count, frame=dict(data, shift_cm_1=axis, dark_counts=dark, calibration=profile))
@@ -469,7 +511,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                         # Shut down before logging. A second failure must not
                         # erase the reason we stopped the original operation.
                         try:
-                            light.shutdown(sensor)
+                            light.shutdown(sensor, unconfirmed=bool(focus_note))
                         except Exception as failure:
                             shutdown_error = str(failure) or type(failure).__name__
                             if scan_error:
@@ -537,6 +579,10 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                 wait()
                 yield json.loads((folder/f"point_{i:04d}.json").read_text(encoding="utf-8"))
         write_tables(folder, trace, axis, dark, saved_points())
+        if warning_points:
+            report(message=f"Saved {point_count} points · Saturation warnings at {len(warning_points)} "
+                           f"of {point_count} points. "
+                           "Review the flagged points before analysis.")
         wait()
         save(folder/"completion.json", dict(status="COMPLETED", session_id=folder.name,
              started_utc=started, finished_utc=timestamp(), simulated=simulated,
@@ -546,7 +592,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                  scale_source="Thorlabs APT issue 44.1 p. 36 (Z8xx nominal actuator travel)"),
              counts_per_mm=COUNTS_PER_MM, axis_source="C15471 785 nm table" + (" + silicon correction" if profile else ""),
              calibration=profile, laser="SIM" if simulated else preset,
-             **({"scan_type": plan.operation} if linked else {}),
+             **({"scan_type": plan.operation, **xy_quality} if linked else {}),
              **({"illumination": light.record} if linked and light is not None else {}),
              **({"home_z": home} if home else {}),
              **({"zero_search":search_result} if zero else {})))
@@ -589,7 +635,7 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                  "best_coarse_candidate": max(
                      (t for t in trace if t["phase"] == "coarse" and t["detected"]),
                      key=lambda t: t["score"], default=None)} if zero and light is not None else {}),
-             **({"illumination": light.record, "point_count": point_count,
+             **({"illumination": light.record, "point_count": point_count, **xy_quality,
                  "scan_error": scan_error, "shutdown_error": shutdown_error}
                 if linked and light is not None else {}),
              laser_steps=getattr(sensor, "last_steps", [])))

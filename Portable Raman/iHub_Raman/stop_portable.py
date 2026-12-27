@@ -56,7 +56,7 @@ def require_idle_analysis():
     """These local inference workers can run without holding the instrument SDK."""
     workers = {ntpath.normcase(str(ROOT / "iHub_Raman" / "raman" / file))
                for file in ("ml_infer.py", "ml_v2.py", "ml_neural_v2.py", "ml_baselines.py",
-                            "preprocess_worker.py")}
+                            "preprocess_worker.py", "ml_pure_worker.py")}
     for proc in psutil.process_iter(["name"]):
         if (proc.info["name"] or "").lower() not in ("python.exe", "pythonw.exe"):
             continue

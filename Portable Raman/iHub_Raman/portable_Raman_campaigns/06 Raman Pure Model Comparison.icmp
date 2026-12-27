@@ -1,19 +1,19 @@
 {
-  "id": "07d5cf4c-475b-450d-a9a4-56ef4163b66b",
-  "run_id": "6b1eed8d-b7ac-4f0a-87f6-92aeab36bc8f",
-  "name": "06 Baseline vs V2",
+  "id": "f2587b70-dd4a-46fd-b7a6-bdab7c1cf25d",
+  "run_id": "0d953f50-d4c9-42f4-8343-2d52e86300b3",
+  "name": "06 Raman Pure Model Comparison",
   "user": "system",
-  "description": "Enter one completed local session_id. Compare V2.1 with PCA-SVM, DeepCNN and RamanFormer. Results stay on this PC.",
+  "description": "High 300 ms pure R6G, MB and DI water. Run @reference to replay the three training grids or replace it with one completed scan folder name. Local analysis only.",
   "selected_broker_id": "2",
   "task_groups": [
     {
-      "id": "95674062-7063-4924-b6f6-06c63ee6099a",
+      "id": "f76cd718-6b02-479e-9c2e-559599e06b44",
       "tasks": [
         {
-          "id": "f2295a60-fde8-45a4-a35b-125b96844635",
+          "id": "5da64311-e0d2-4ff3-8425-c13802646d9e",
           "hierarchy": "capability",
           "capability": "Machine_Learning",
-          "operation_id": "baseline_compare",
+          "operation_id": "pure_compare",
           "task_dependencies": [],
           "event_name": null,
           "input": null,
@@ -157,7 +157,7 @@
                         "$ref": "#/components/schemas/MLResult"
                       }
                     },
-                    "description": "Score the same targets using the SE-ResNet1D mixture model."
+                    "description": "CNN for High 300 ms pure R6G, methylene blue or DI water. Labels only."
                   },
                   "subscribe": {
                     "message": {
@@ -167,10 +167,38 @@
                         "$ref": "#/components/messageTraits/commonHeaders"
                       },
                       "payload": {
-                        "$ref": "#/components/schemas/MLRequest"
+                        "$ref": "#/components/schemas/PureRequest"
                       }
                     },
-                    "description": "Score the same targets using the SE-ResNet1D mixture model."
+                    "description": "CNN for High 300 ms pure R6G, methylene blue or DI water. Labels only."
+                  }
+                },
+                "cnn_v2": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "Alias for the current High 300 ms pure-sample CNN."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/PureRequest"
+                      }
+                    },
+                    "description": "Alias for the current High 300 ms pure-sample CNN."
                   }
                 },
                 "pca_svm": {
@@ -185,7 +213,7 @@
                         "$ref": "#/components/schemas/MLResult"
                       }
                     },
-                    "description": "Score R6G, methylene blue and adenine using the archived PCA-SVM mixture model."
+                    "description": "PCA-SVM for High 300 ms pure R6G, methylene blue or DI water. Labels only."
                   },
                   "subscribe": {
                     "message": {
@@ -195,10 +223,10 @@
                         "$ref": "#/components/messageTraits/commonHeaders"
                       },
                       "payload": {
-                        "$ref": "#/components/schemas/MLRequest"
+                        "$ref": "#/components/schemas/PureRequest"
                       }
                     },
-                    "description": "Score R6G, methylene blue and adenine using the archived PCA-SVM mixture model."
+                    "description": "PCA-SVM for High 300 ms pure R6G, methylene blue or DI water. Labels only."
                   }
                 },
                 "pca_svm_v2": {
@@ -213,7 +241,35 @@
                         "$ref": "#/components/schemas/MLResult"
                       }
                     },
-                    "description": "Experimental PCA-SVM with session-axis alignment. Compare against known samples."
+                    "description": "Alias for the current High 300 ms pure-sample PCA-SVM."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/PureRequest"
+                      }
+                    },
+                    "description": "Alias for the current High 300 ms pure-sample PCA-SVM."
+                  }
+                },
+                "preprocess_spectra": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/PreprocessResult"
+                      }
+                    },
+                    "description": "Preview point one before and after processing. Export all spectra and V2 quality checks locally."
                   },
                   "subscribe": {
                     "message": {
@@ -226,7 +282,35 @@
                         "$ref": "#/components/schemas/MLRequest"
                       }
                     },
-                    "description": "Experimental PCA-SVM with session-axis alignment. Compare against known samples."
+                    "description": "Preview point one before and after processing. Export all spectra and V2 quality checks locally."
+                  }
+                },
+                "pure_compare": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ComparisonResult"
+                      }
+                    },
+                    "description": "Compare PCA-SVM, CNN and Transformer. Save pointwise High 300 ms results locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/PureComparisonRequest"
+                      }
+                    },
+                    "description": "Compare PCA-SVM, CNN and Transformer. Save pointwise High 300 ms results locally."
                   }
                 },
                 "transformer": {
@@ -241,7 +325,7 @@
                         "$ref": "#/components/schemas/MLResult"
                       }
                     },
-                    "description": "Score the same targets using the ViT-1D mixture model."
+                    "description": "Transformer for High 300 ms pure R6G, methylene blue or DI water. Labels only."
                   },
                   "subscribe": {
                     "message": {
@@ -251,10 +335,38 @@
                         "$ref": "#/components/messageTraits/commonHeaders"
                       },
                       "payload": {
-                        "$ref": "#/components/schemas/MLRequest"
+                        "$ref": "#/components/schemas/PureRequest"
                       }
                     },
-                    "description": "Score the same targets using the ViT-1D mixture model."
+                    "description": "Transformer for High 300 ms pure R6G, methylene blue or DI water. Labels only."
+                  }
+                },
+                "transformer_v2": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "Alias for the current High 300 ms pure-sample Transformer."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/PureRequest"
+                      }
+                    },
+                    "description": "Alias for the current High 300 ms pure-sample Transformer."
                   }
                 }
               },
@@ -263,7 +375,7 @@
                 "type": "string",
                 "title": "Status"
               },
-              "description": "Score the final spectrum at each measured position without any device access.",
+              "description": "Analyze saved spectra at each measured position without any device access.",
               "components": {
                 "schemas": {
                   "IntersectCoreStatus": {
@@ -335,7 +447,7 @@
                       "session_id": {
                         "default": "",
                         "description": "Completed local session ID. Leave blank for a direct scan, Auto Focus or transfer connection.",
-                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "pattern": "^(?:[A-Za-z0-9一-鿿](?:[A-Za-z0-9一-鿿 ._()+-]{0,62}[A-Za-z0-9一-鿿_()+-])?)?$",
                         "title": "Session Id",
                         "type": "string"
                       }
@@ -447,6 +559,104 @@
                       "report_file"
                     ],
                     "title": "ComparisonResult",
+                    "type": "object"
+                  },
+                  "PureRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "session_id": {
+                        "default": "",
+                        "description": "Exact completed High 300 ms scan name in sessions or Data_Base.",
+                        "pattern": "^(?:[A-Za-z0-9一-鿿](?:[A-Za-z0-9一-鿿 ._()+-]{0,62}[A-Za-z0-9一-鿿_()+-])?)?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "PureRequest",
+                    "type": "object"
+                  },
+                  "PreprocessResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "point_count": {
+                        "title": "Point Count",
+                        "type": "integer"
+                      },
+                      "accepted": {
+                        "title": "Accepted",
+                        "type": "integer"
+                      },
+                      "rejected": {
+                        "title": "Rejected",
+                        "type": "integer"
+                      },
+                      "report_folder": {
+                        "title": "Report Folder",
+                        "type": "string"
+                      },
+                      "raw_shift": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Raw Shift",
+                        "type": "array"
+                      },
+                      "raw_counts": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Raw Counts",
+                        "type": "array"
+                      },
+                      "aligned_shift": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Aligned Shift",
+                        "type": "array"
+                      },
+                      "normalized": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Normalized",
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "point_count",
+                      "accepted",
+                      "rejected",
+                      "report_folder",
+                      "raw_shift",
+                      "raw_counts",
+                      "aligned_shift",
+                      "normalized"
+                    ],
+                    "title": "PreprocessResult",
+                    "type": "object"
+                  },
+                  "PureComparisonRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "session_id": {
+                        "default": "@reference",
+                        "description": "Use @reference for the three training grids or enter one completed High 300 ms scan name.",
+                        "pattern": "^(?:@reference|[A-Za-z0-9一-鿿](?:[A-Za-z0-9一-鿿 ._()+-]{0,62}[A-Za-z0-9一-鿿_()+-])?)$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "PureComparisonRequest",
                     "type": "object"
                   }
                 },
@@ -593,7 +803,7 @@
                   "$ref": "#/components/schemas/ComparisonResult"
                 }
               },
-              "description": "Compare V2.1 and three literature controls on one session. Save pointwise CSV locally."
+              "description": "Compare PCA-SVM, CNN and Transformer. Save pointwise High 300 ms results locally."
             },
             "subscribe": {
               "message": {
@@ -603,23 +813,23 @@
                   "$ref": "#/components/messageTraits/commonHeaders"
                 },
                 "payload": {
-                  "$ref": "#/components/schemas/MLRequest"
+                  "$ref": "#/components/schemas/PureComparisonRequest"
                 }
               },
-              "description": "Compare V2.1 and three literature controls on one session. Save pointwise CSV locally."
+              "description": "Compare PCA-SVM, CNN and Transformer. Save pointwise High 300 ms results locally."
             }
           },
           "manual_input_values": {
-            "session_id": ""
+            "session_id": "@reference"
           }
         },
         {
-          "id": "1147cafd-2019-4e81-a544-7411a5fc61a1",
+          "id": "d9f72223-7d73-4f00-b7d9-4971d439a73e",
           "hierarchy": "renderer",
           "capability": "Renderer",
           "operation_id": "text-renderer",
           "task_dependencies": [
-            "f2295a60-fde8-45a4-a35b-125b96844635"
+            "5da64311-e0d2-4ff3-8425-c13802646d9e"
           ],
           "event_name": null,
           "input": null,
@@ -630,11 +840,11 @@
             "y": 120
           },
           "manual_input_values": {
-            "__visualization_name": "Baseline vs V2",
+            "__visualization_name": "PCA-SVM | CNN | Transformer",
             "__visualization_config": {
               "input_mappings": {
                 "text": {
-                  "sourceNodeId": "f2295a60-fde8-45a4-a35b-125b96844635",
+                  "sourceNodeId": "5da64311-e0d2-4ff3-8425-c13802646d9e",
                   "sourcePath": "message"
                 }
               }
@@ -646,9 +856,9 @@
       "objectives": [],
       "ui_edges": [
         {
-          "id": "7f5120fe-1834-444d-a18d-076aa8becbb7",
-          "source": "f2295a60-fde8-45a4-a35b-125b96844635",
-          "target": "1147cafd-2019-4e81-a544-7411a5fc61a1",
+          "id": "c4c8677b-ce11-4732-8d97-d82e886c4e66",
+          "source": "5da64311-e0d2-4ff3-8425-c13802646d9e",
+          "target": "d9f72223-7d73-4f00-b7d9-4971d439a73e",
           "sourceHandle": "output-right",
           "targetHandle": "input-left",
           "data": {

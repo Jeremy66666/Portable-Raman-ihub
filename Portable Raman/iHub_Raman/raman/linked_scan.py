@@ -94,6 +94,7 @@ class ScanPlan:
     axis: str = "Y"
     nx: int | None = None
     ny: int | None = None
+    scan_name: str = ""
 
     def __post_init__(self):
         # The original grid constructor had no axis argument.
@@ -245,4 +246,4 @@ def build_scan(operation, reference, rows, values):
         raise ValueError("Check the start and signed step in mm, and X/Y limits in Scan Setup.") from None
     return ScanPlan(operation, reference, origin, limits, x, y, dx, dy,
                     power=values.get("power", "LOW"), integration_ms=integration_ms, axis=axis,
-                    nx=nx, ny=ny).validate(rows)
+                    nx=nx, ny=ny, scan_name=values.get("scan_name", "")).validate(rows)

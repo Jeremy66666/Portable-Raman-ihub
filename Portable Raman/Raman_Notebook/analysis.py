@@ -5,7 +5,6 @@ import csv
 import io
 import json
 import math
-import re
 import sys
 
 BASE = Path.home() / "work/.raman-ml"
@@ -21,11 +20,12 @@ HEADER = ("session_id", "started_utc", "point", "x_mm", "y_mm", "z_mm", "power",
 
 def measurement(sid):
     folder = BASE / "sessions"
+    snapshots = {p.stem: p for p in folder.glob("*.json") if p.is_file() and not p.is_symlink()}
     if sid == "latest":
-        sid = max((p.stem for p in folder.glob("raman_*.json")), default="")
-    if not re.fullmatch(r"raman_\d{8}_\d{6}_[a-f0-9]{8}",sid):
+        sid = max(snapshots, key=lambda name: snapshots[name].stat().st_mtime_ns, default="")
+    if sid not in snapshots:
         raise ValueError("Select a synchronized Raman session.")
-    data = json.loads((folder / (sid + ".json")).read_bytes())
+    data = json.loads(snapshots[sid].read_bytes())
     if data["session_id"] != sid:
         raise ValueError("Wrong session.")
     for name,digest in data["bundle"].items():

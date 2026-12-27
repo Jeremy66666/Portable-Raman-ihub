@@ -5,7 +5,8 @@ import subprocess
 from uuid import uuid4
 
 from .machine_learning import PYTHON, read_frames
-from .transfer import SESSION_ID, _regular, TransferError
+from .session_names import AUTO_ID
+from .transfer import _regular, TransferError
 
 
 def _attach_reference(root, payload):
@@ -14,7 +15,7 @@ def _attach_reference(root, payload):
     _regular(path)
     reference = json.loads(path.read_bytes())
     source = reference.get("source_session_id")
-    if source is not None and (not isinstance(source, str) or not SESSION_ID.fullmatch(source)):
+    if source is not None and (not isinstance(source, str) or not AUTO_ID.fullmatch(source)):
         raise ValueError("Invalid dark reference source.")
     if (reference.get("counts") != payload["dark"] or reference.get("session_id") != payload["session_id"]
             or reference.get("simulated") is not False or reference.get("shift_cm_1") != payload["shift_cm_1"]):

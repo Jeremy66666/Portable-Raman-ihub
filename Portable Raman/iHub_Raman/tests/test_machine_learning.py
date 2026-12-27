@@ -9,7 +9,7 @@ from unittest.mock import patch
 from intersect_sdk import IntersectCapabilityError
 from pydantic import ValidationError
 
-from raman.ihub import MachineLearning, MLRequest, schema, SERVICES
+from raman.ihub import MachineLearning, MLRequest, MLResult, schema, SERVICES
 from raman import machine_learning as ml
 from raman import calibration
 from raman.capabilities import BASELINES, CAPABILITIES, ML_SERVICE
@@ -37,7 +37,8 @@ class SavedSpectraTests(unittest.TestCase):
         self.assertEqual(SERVICES[MachineLearning].service, ML_SERVICE)
         self.assertEqual(set(doc["capabilities"]["Machine_Learning"]["endpoints"]),
                          {"pca_svm", "pca_svm_v2", "cnn", "transformer", "cnn_v2", "transformer_v2", "baseline_cnn",
-                          "baseline_pca_svm", "baseline_ramanformer", "baseline_compare", "preprocess_spectra"})
+                          "baseline_pca_svm", "baseline_ramanformer", "baseline_compare", "preprocess_spectra",
+                          "pure_compare"})
         self.assertEqual(set(doc["capabilities"]["Machine_Learning"]["endpoints"]),
                          CAPABILITIES["Machine_Learning"])
         self.assertEqual(len(set(h.service for h in SERVICES.values())), 3)
@@ -81,9 +82,8 @@ class SavedSpectraTests(unittest.TestCase):
     def test_independent_targets_and_points(self, run):
         run.return_value.stdout = json.dumps([dict(scores=[0.4, 0.9, 0.2], reason=""),
                                               dict(scores=None, reason="low signal")])
-        capability = MachineLearning(SimpleNamespace(data=self.root))
         for model in ("pca_svm", "cnn", "transformer"):
-            result = getattr(capability, model)(MLRequest(session_id=self.sid))
+            result = MLResult(**ml.predict(model, self.root, self.sid))
             self.assertEqual(run.call_args.args[0][-1], model)
             self.assertEqual(json.loads(run.call_args.kwargs["input"]), [[1]*2048, [2]*2048])
             self.assertEqual(result.points[0].candidates, ["R6G", "Methylene Blue"])
@@ -108,7 +108,7 @@ class SavedSpectraTests(unittest.TestCase):
         self.setup_axis(6.213)
         run.return_value.stdout = json.dumps(dict(version="pca_svm_v2.1", threshold=.50,
             rows=[dict(scores=[.40, .50, .49], reason=""), dict(scores=None, reason="ADC saturation")]))
-        result = MachineLearning(SimpleNamespace(data=self.root)).pca_svm_v2(MLRequest(session_id=self.sid))
+        result = MLResult(**ml.predict("pca_svm_v2", self.root, self.sid))
         data = json.loads(run.call_args.kwargs["input"])
         self.assertEqual(data["shift_cm_1"], self.axis)
         self.assertEqual(data["metadata"][1]["position_mm"]["Y"], 2)
@@ -121,12 +121,11 @@ class SavedSpectraTests(unittest.TestCase):
     @patch("raman.machine_learning.subprocess.run")
     def test_neural_v2_shares_axis_and_qc_without_publishing_rejected_candidates(self, run):
         self.setup_axis(6.213)
-        capability = MachineLearning(SimpleNamespace(data=self.root))
         for name in ("cnn_v2", "transformer_v2"):
             run.return_value.stdout = json.dumps(dict(version=name + ".1", threshold=.50, rows=[
                 dict(scores=[.40, .50, .49], reason=""),
                 dict(scores=None, reason="outside training range", raw_scores=[.99, .01, .1])]))
-            result = getattr(capability, name)(MLRequest(session_id=self.sid))
+            result = MLResult(**ml.predict(name, self.root, self.sid))
             self.assertEqual(result.model, name)
             self.assertEqual(Path(run.call_args.args[0][-2]).name, "ml_neural_v2.py")
             self.assertEqual(run.call_args.args[0][-1], name)

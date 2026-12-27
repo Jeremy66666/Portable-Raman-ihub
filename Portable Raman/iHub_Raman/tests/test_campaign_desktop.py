@@ -320,6 +320,25 @@ class DesktopCampaignTests(WorkflowFixture):
             self.assertEqual(args[0].axis, "XY" if op=="grid_scan" else "Y")
             self.assertIs(args[0].preset, Power.LOW)
             self.assertEqual(args[0].integration_ms, 100)
+            self.assertEqual(args[0].scan_name, "")
+            done.cancel()
+
+    def test_named_line_and_grid_reject_duplicate_before_review(self):
+        self.prepare_scan()
+        (self.base / "DI Water_01").mkdir()
+        for op in ("line_scan", "grid_scan"):
+            done = self.app.show_acquisition(op, self.id, "a"*32, "")
+            field = self.field("scan_name")
+            self.assertEqual(field.get(), "")
+            field.insert(0, "DI Water_01")
+            self.button("Check USB").invoke()
+            review = self.button("Review scan...")
+            self.assertTrue(review.instate(["disabled"]))
+            field.delete(0, "end")
+            field.insert(0, "纯水 02")
+            self.assertTrue(review.instate(["!disabled"]))
+            review.invoke()
+            self.assertEqual(self.app.review_plan.call_args.args[0].scan_name, "纯水 02")
             done.cancel()
 
     def test_desktop_1d_from_restart_uses_manual_line_without_legacy_setup(self):

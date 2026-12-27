@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import subprocess
 
-from .capabilities import BASELINES, CAPABILITIES, COMPARE, NEURAL_V2
+from .capabilities import BASELINES, COMPARE, NEURAL_V2
 from .transfer import SESSION_ID, _measurement, _regular, TransferError
 
 PYTHON = Path(__file__).resolve().parents[2] / "Machine_Learning/.venv/Scripts/python.exe"
@@ -173,7 +173,8 @@ def compare(root, session_id):
 
 
 def predict(model, root, session_id):
-    if model not in CAPABILITIES["Machine_Learning"] or model == COMPARE:
+    # Retained for historical offline comparisons and literature controls only.
+    if model not in ("pca_svm", "cnn", "transformer", "pca_svm_v2", *NEURAL_V2, *BASELINES):
         raise ValueError("Unknown Raman model.")
     v2 = model == "pca_svm_v2" or model in NEURAL_V2
     frames = read_frames(root, session_id, v2=v2 or model in BASELINES)

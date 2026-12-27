@@ -46,6 +46,20 @@ class ChartThemeTests(unittest.TestCase):
                 self.assertTrue(self.chart.find_withtag("cursor"))
                 self.assert_theme(True)
 
+    def test_clipping_title_for_live_and_older_saved_xy(self):
+        for n in (1, 10, 11, 0):
+            frame = dict(phase="point", xy_index=2, saturated=bool(n),
+                         saturated_pixels=list(range(n)), counts=[65535]*n + [3000]*(2048-n))
+            for kind in ("Saved", "Acquisition"):
+                if kind == "Acquisition":
+                    frame["saturation_warning"] = n > 10
+                self.chart.update_frame(frame, kind, [])
+                self.chart.render()
+                texts = [self.chart.itemcget(i, "text") for i in self.chart.find_all()
+                         if self.chart.type(i) == "text"]
+                title = next(t for t in texts if "XY 2" in t)
+                self.assertEqual("SATURATED" in title, n > 10)
+
     def test_empty_dark_and_focus_charts_are_monochrome(self):
         self.chart.render()
         self.assert_theme(False)

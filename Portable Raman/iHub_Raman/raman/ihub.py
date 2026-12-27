@@ -11,7 +11,8 @@ from intersect_sdk import (
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .capabilities import RAMAN_SERVICE, TRANSFER_SERVICE, ML_SERVICE
 from .machine_learning import PYTHON as ML_PYTHON, compare, predict
-from .transfer import SESSION_ID
+from . import ml_pure
+from .session_names import AUTO_ID, SESSION_ID
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "Portable_Raman_Config/ihub.local.json"
@@ -32,7 +33,7 @@ class FocusResult(Result):
 
 class CalibrationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
+    session_id: str = Field(default="", pattern=f"^(?:{AUTO_ID.pattern})?$",
                             description="Leave blank. A connected Auto Focus supplies its silicon repeat.")
 
     # Old standalone Calibration nodes send null. Keep a named request here
@@ -63,7 +64,7 @@ class FocusRequest(LinkRequest):
 class ScanRequest(LinkRequest):
     calibration_id: str = Field(default="", pattern="^(?:[0-9a-f]{32})?$",
                                 description="Assigned only when Calibration follows Auto Focus.")
-    session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
+    session_id: str = Field(default="", pattern=f"^(?:{AUTO_ID.pattern})?$",
                             description="Connect Auto Focus to reuse its plane, or leave blank to hold the current Z.")
 
     @model_validator(mode="before")
@@ -231,6 +232,18 @@ class MLRequest(BaseModel):
                               description="Completed local session ID. Leave blank for a direct scan, Auto Focus or transfer connection.")
 
 
+class PureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
+                            description="Exact completed High 300 ms scan name in sessions or Data_Base.")
+
+
+class PureComparisonRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(default=ml_pure.REFERENCE, pattern=f"^(?:@reference|{SESSION_ID.pattern})$",
+                            description="Use @reference for the three training grids or enter one completed High 300 ms scan name.")
+
+
 class PointPrediction(BaseModel):
     point: int
     scores: list[float]
@@ -279,39 +292,48 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
 
     def _predict(self, model, request):
         try:
-            return MLResult(**predict(model, self.sessions, request.session_id))
+            run = ml_pure.predict if model in ml_pure.ALIASES else predict
+            return MLResult(**run(model, self.sessions, request.session_id))
         except ValueError as exc:
             raise IntersectCapabilityError(str(exc)) from None
 
     @intersect_message()
-    def pca_svm(self, request: MLRequest) -> MLResult:
-        """Score R6G, methylene blue and adenine using the archived PCA-SVM mixture model."""
+    def pca_svm(self, request: PureRequest) -> MLResult:
+        """PCA-SVM for High 300 ms pure R6G, methylene blue or DI water. Labels only."""
         return self._predict("pca_svm", request)
 
     @intersect_message()
-    def pca_svm_v2(self, request: MLRequest) -> MLResult:
-        """Experimental PCA-SVM with session-axis alignment. Compare against known samples."""
+    def pca_svm_v2(self, request: PureRequest) -> MLResult:
+        """Alias for the current High 300 ms pure-sample PCA-SVM."""
         return self._predict("pca_svm_v2", request)
 
     @intersect_message()
-    def cnn(self, request: MLRequest) -> MLResult:
-        """Score the same targets using the SE-ResNet1D mixture model."""
+    def cnn(self, request: PureRequest) -> MLResult:
+        """CNN for High 300 ms pure R6G, methylene blue or DI water. Labels only."""
         return self._predict("cnn", request)
 
     @intersect_message()
-    def transformer(self, request: MLRequest) -> MLResult:
-        """Score the same targets using the ViT-1D mixture model."""
+    def transformer(self, request: PureRequest) -> MLResult:
+        """Transformer for High 300 ms pure R6G, methylene blue or DI water. Labels only."""
         return self._predict("transformer", request)
 
     @intersect_message()
-    def cnn_v2(self, request: MLRequest) -> MLResult:
-        """SE-ResNet1D V2.1 on the saved Raman axis with shared V2 spectral quality checks."""
+    def cnn_v2(self, request: PureRequest) -> MLResult:
+        """Alias for the current High 300 ms pure-sample CNN."""
         return self._predict("cnn_v2", request)
 
     @intersect_message()
-    def transformer_v2(self, request: MLRequest) -> MLResult:
-        """ViT-1D V2.1 on the saved Raman axis with shared V2 spectral quality checks."""
+    def transformer_v2(self, request: PureRequest) -> MLResult:
+        """Alias for the current High 300 ms pure-sample Transformer."""
         return self._predict("transformer_v2", request)
+
+    @intersect_message()
+    def pure_compare(self, request: PureComparisonRequest) -> ComparisonResult:
+        """Compare PCA-SVM, CNN and Transformer. Save pointwise High 300 ms results locally."""
+        try:
+            return ComparisonResult(**ml_pure.compare(self.sessions, request.session_id))
+        except ValueError as exc:
+            raise IntersectCapabilityError(str(exc)) from None
 
     @intersect_message()
     def baseline_pca_svm(self, request: MLRequest) -> MLResult:

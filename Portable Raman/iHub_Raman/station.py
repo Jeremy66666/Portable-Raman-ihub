@@ -715,12 +715,8 @@ class Station:
         ttk.Label(box,text="0.02 to 0.10 mm").grid(row=5,column=2,sticky="w")
         note=ttk.Label(box,text="",wraplength=472,justify="left")
         note.grid(row=6,column=0,columnspan=3,pady=(8,2),sticky="w")
-        ttk.Label(panel,text="Continuous 785 nm · Class 3B. The laser stays on during Z moves and the repeat. "
-                  "Integration sets detector time only. Verify the dose, travel, enclosure, interlocks and independent "
-                  "shutdown on site. Stay at the controls. Laser OFF or Esc stops the run.",
-                  wraplength=492,justify="left").pack(anchor="w",pady=(9,4))
         advisory=ttk.Label(panel,wraplength=492,justify="left")
-        advisory.pack(anchor="w",pady=(0,5))
+        advisory.pack(anchor="w",pady=(5,5))
         def plan_now():
             if completion is not None and completion.cancelled():
                 raise ValueError("Campaign expired. Cancel and run it again.")

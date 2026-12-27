@@ -8,9 +8,10 @@ import time
 
 from .linked_scan import ScanPlan
 from .motion import COUNTS_PER_MM, POLL_MS, POSITION_TOLERANCE
-from .spectrometer import (FIRST_OFF_QUERY_MS, Power, clean_manual_off, first_query_timing,
+from .spectrometer import (FIRST_OFF_QUERY_MS, FOCUS_FINAL as _FINAL, FOCUS_SWEEP_END,
+                           Power, clean_manual_off, first_query_timing,
                            low_reset_events, off_history)
-from .workflow import focus_trace_row, save, timestamp, write_tables
+from .workflow import check_light_frame, focus_trace_row, save, timestamp, write_tables
 
 
 # Minimum from SDK ON acknowledgement to the first FRAME request. This is
@@ -26,16 +27,15 @@ def _enable_events(power):
 
 
 _RECHECK = "Auto Focus OFF recheck"
-_FINAL = "Auto Focus final frame acquired"
 _OFF = "OFF command accepted"
 _FIRST = "Auto Focus first OFF query"
 _INTERRUPTED = "Auto Focus OFF wait interrupted"
 
 
-def verified_interval(steps, power, expected_frames=None, *, live=False, cancelled=False):
+def verified_interval(steps, power, expected_frames=None, *, live=False, cancelled=False, sweep_end=False):
     """Verify the actual reviewed preset, detector release, OFF readings and LOW reset."""
     events = [step.partition(" ms ")[2] for step in steps]
-    if (not clean_manual_off(steps, power, final_focus=_FINAL in events)
+    if (not clean_manual_off(steps, power, final_focus=_FINAL in events, sweep_end=sweep_end)
             or events.count("ON command accepted") != 1):
         return False
     count = [e.rsplit(" ", 1)[-1] for e in events if e.startswith("Detector frames completed ")]
@@ -49,7 +49,7 @@ def verified_interval(steps, power, expected_frames=None, *, live=False, cancell
     disabled = "getLDPowerEnable=0"
     tail = [disabled]
     # Old files can be inspected, but cannot authorize a completed live search.
-    recheck = _RECHECK in events or (live and _FINAL in events)
+    recheck = _RECHECK in events or (live and _FINAL in events) or sweep_end
     if recheck:
         tail.extend([_RECHECK, disabled])
     paired = events.count(_OFF) == 2
@@ -60,10 +60,11 @@ def verified_interval(steps, power, expected_frames=None, *, live=False, cancell
     if (events[off+1:released] != prefix + [disabled, disabled]
             or events[released+1:] != tail + low_reset_events(power)
             or (paired and not recheck)
-            or (live and _FINAL in events and not cancelled and not paired)):
+            or ((sweep_end or (live and _FINAL in events)) and not cancelled and not paired)):
         return False
     if recheck:
-        if events.count(_RECHECK) != 1 or events[:off] != _enable_events(power) + [_FINAL]:
+        ending = FOCUS_SWEEP_END if sweep_end else _FINAL
+        if events.count(_RECHECK) != 1 or events[:off] != _enable_events(power) + [ending]:
             return False
         stamps = [line.partition(" ms ")[0] for line in steps[off:released+4]]
         if not all(t.isdecimal() for t in stamps):
@@ -226,6 +227,7 @@ class FocusLight:
         self.ui_alive, self.report = ui_alive, report
         self.marker = folder.parent / "laser_checks" / "manual_pending.json"
         self.end = threading.Event()
+        self.finish_sweep = threading.Event()
         self.enabled = threading.Event()
         self.wanted = threading.Event()
         self.received = threading.Event()
@@ -312,8 +314,7 @@ class FocusLight:
     def receive(self, index, pixels, info):
         if index != self.count + 1 or index > self.plan.exposure_count or self.received.is_set():
             raise RuntimeError(f"Out-of-sequence {self.label} frame.")
-        if max(pixels) >= info["saturation"]:
-            raise RuntimeError(f"Spectrum saturated. {self.label} stopped.")
+        check_light_frame(pixels, info, fixed_xy=self.xy, label=self.label)
         self.last_reply = time.monotonic()
         self.count = index
         self.pixels = pixels
@@ -330,9 +331,15 @@ class FocusLight:
             # session, wheel permissions, integration time or selected power.
             with owner:
                 sensor.manual_laser(self.plan.preset, self.guard, self._enabled, self)
-                expected = None if self.cancel.is_set() else self.count
+                cancelled = self.cancel.is_set()
+                expected = None if cancelled else self.count
+                sweep_end = self.finish_sweep.is_set()
+                if cancelled and sweep_end:
+                    # Stop may have closed stdin before the sweep request was sent.
+                    sweep_end = any(s.endswith(" ms " + FOCUS_SWEEP_END) for s in sensor.last_steps)
                 if not self.enabled.is_set() or not verified_interval(
-                        sensor.last_steps, self.plan.preset, expected, live=True, cancelled=self.cancel.is_set()):
+                        sensor.last_steps, self.plan.preset, expected, live=True,
+                        cancelled=cancelled, sweep_end=sweep_end):
                     raise RuntimeError(f"Incomplete {self.label} ON/OFF readback or frame count mismatch.")
                 if expected == self.focus_final_index and not any(
                         s.endswith(" ms " + _FINAL) for s in sensor.last_steps):
@@ -417,18 +424,27 @@ class FocusLight:
             self.report(message=f"{self.label} · First frame requested +{elapsed} ms after SDK ON.")
         return self.pixels
 
-    def shutdown(self, sensor):
+    def shutdown(self, sensor, *, unconfirmed=False):
         """End the stream before return travel, export or any recovery attempt."""
-        self.end.set()
+        # A negative focus decision is a planned end only between complete
+        # sweeps. A rejected repeat already used FRAME_LAST. Abort always wins.
+        if (unconfirmed and not self.xy and not self.stopping() and not self.acquiring
+                and self.count in (self.plan.intervals + 1, self.focus_final_index - 1)):
+            self.finish_sweep.set()
+        else:
+            self.end.set()
         if self.worker is None:
             return
         self.worker.join(timeout=4.)
+        self.end.set()
         if self.worker.is_alive():
             self.cancel.set()
             raise RuntimeError("SDK shutdown timed out. OFF unconfirmed. Use hardware shutdown immediately.")
         final_stop = any(s.endswith(" ms " + _FINAL) for s in sensor.last_steps)
         self.record.update(frames=self.count, off_history=off_history(sensor.last_steps),
                            stop_at_final_frame=final_stop)
+        if self.finish_sweep.is_set():
+            self.record["sweep_end_requested"] = True
         timing = first_query_timing(self.record["off_history"])
         self.record.update(timing)
         if (not self.xy and final_stop and self.count == self.focus_final_index and self.pixels is not None

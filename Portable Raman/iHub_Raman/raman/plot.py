@@ -4,7 +4,7 @@ import math
 import tkinter as tk
 
 from .appearance import BASE, CHART_TITLE, LARGE, SMALL
-from .workflow import AXIS
+from .workflow import AXIS, XY_CLIP_WARNING_LIMIT
 from .motion import COUNTS_PER_MM
 from .spectrum_data import display_values
 
@@ -134,6 +134,12 @@ class Chart(tk.Canvas):
                 title=("Autofocus curve" if focus else "Raman Spectrum")+"  —  "+self.kind
             if self.frame.get("xy_index"):
                 title+=f"   ·   XY {self.frame['xy_index']}   ·   {self.frame['phase'].capitalize()}"
+                warning = self.frame.get("saturation_warning")
+                if warning is None:  # Saved XY points from before the warning threshold.
+                    pixels = self.frame.get("saturated_pixels")
+                    warning = len(pixels) > XY_CLIP_WARNING_LIMIT if isinstance(pixels, list) else self.frame.get("saturated")
+                if warning:
+                    title += "   ·   SATURATED"
             if not focus:
                 title += "   ·   " + self.signal
         simulated=self.frame and (self.frame.get("simulated") is True or "simulation" in self.kind.lower())

@@ -1,6 +1,6 @@
 # Portable Raman CNN and Transformer V2.1
 
-Open **07 Raman Model Comparison** in the Portable Raman iHub project. In Task Group 1, expand Saved scan, enter a completed local session folder name in the session_id field and run. Expand the three Text previews to compare the same point numbers. Use the final repeat for Auto Focus and the individual measurement points for 1D and Grid. This graph has no acquisition, motion, laser or transfer nodes.
+This page documents the earlier V2.1 mixture models. The current iHub service routes the individual model calls in template 07 to the [High 300 ms pure-sample classifiers](../Machine_Learning/README.md). Use Campaign 06 to compare those classifiers in a single report.
 
 ## Model inputs and outputs
 

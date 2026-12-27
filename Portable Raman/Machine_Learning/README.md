@@ -2,20 +2,30 @@
 
 In iHub, open **+ → Services → MACHINE LEARNING → Machine_Learning** and select a model. Connect its `message` output to **Text** to view the results.
 
-You can supply the measurement in either of two ways.
+## Compare pure samples at High 300 ms
 
-- **Saved session** — Copy the complete folder name from the local `sessions/` directory into `session_id`.
+Open [06 Raman Pure Model Comparison](../iHub_Raman/portable_Raman_campaigns/06%20Raman%20Pure%20Model%20Comparison.icmp). Set `session_id` in **pure_compare** to the exact name of a completed, calibrated High 300 ms scan with a matching dark frame. The folder must occur exactly once under `sessions/`, `Data_Base/R6G/`, `Data_Base/Methylene_Blue/` or `Data_Base/DI_Water/`. Run the campaign and open **Text → Preview**. The comparison writes one row per point to `Machine_Learning/comparisons/pure_*.csv`.
+
+PCA-SVM, CNN and Transformer each predict one of R6G, methylene blue or DI water. The summary excludes points marked `REVIEW`, including spectra with any clipped pixels. The individual `pca_svm`, `cnn` and `transformer` endpoints and their `_v2` aliases use these same classifiers.
+
+The default `@reference` replays the three original 20 × 20 training grids (1,200 spectra). Use separate acquisitions to assess generalization. The [training script](experiments/pure_300ms_20261227/train_pure_300ms.py) uses those three grids and writes a separate run directory. Training does not replace the models used by iHub.
+
+Set up the [ML environment](requirements.txt) in `Machine_Learning/.venv/`. The [inference worker](../iHub_Raman/raman/ml_pure_worker.py) verifies the release manifest and model checksums. Supply the matching `manifest.json`, `pca_svm.joblib`, `cnn.pt` and `transformer.pt` in `Machine_Learning/models/pure_300ms_20261227/`. Measurements, model files and generated reports stay on the workstation.
+
+For individual model nodes, you can supply the measurement in either of two ways.
+
+- **Saved session** — Enter the exact High 300 ms scan folder name in `session_id`.
 - **Connected campaign** — Connect Auto Focus, Line Scan, Grid Scan, or Globus Transfer directly to the model. Leave `session_id` blank to use the session returned by that step.
 
 ## Inspect a saved scan
 
-- [07 Raman Model Comparison](../iHub_Raman/NEURAL_V2.md) runs PCA-SVM, CNN and Transformer V2.1 on the same points. Enter the session folder name once in **Saved scan**. The three Text previews report predictions and rejection reasons.
+- [07 Raman Model Comparison](../iHub_Raman/NEURAL_V2.md) is an older template with separate Text previews. The current service routes its three model calls to the pure-sample classifiers.
 - [08 Raman Preprocessing and QC](../iHub_Raman/PREPROCESS_08.md) shows raw and normalized spectra and exports detector counts, aligned spectra, quality checks and an interactive report under `preprocessing/`. Supply the original session to each campaign.
 - [Raman ML Analysis](../Raman_Notebook/README.md) runs the four-model comparison below on a synchronized snapshot in Jupyter.
 
-## Compare four models on one scan
+## Legacy four-model comparison
 
-Open [06 Baseline vs V2](../iHub_Raman/portable_Raman_campaigns/06%20Baseline%20vs%20V2.icmp). Enter a completed session's folder name in `baseline_compare`, run the campaign, and open **Text → Preview**. The comparison saves a local CSV in `Machine_Learning/comparisons/` with four rows per measurement point, one per model. Running this template on its own does not start a scan, upload data, or train a model.
+Generate the [legacy baseline template](../iHub_Raman/make_baseline_campaign.py). Enter a completed session's folder name in `baseline_compare`, run the campaign, and open **Text → Preview**. The comparison saves a local CSV in `Machine_Learning/comparisons/` with four rows per measurement point, one per model. Running this template on its own does not start a scan, upload data, or train a model.
 
 | Endpoint | Model |
 | --- | --- |
@@ -52,12 +62,12 @@ The [V2.1 training script](../iHub_Raman/train_pca_v2.py) and [baseline training
 The inference code verifies model file hashes. Paths below are relative to `Machine_Learning/`.
 
 - V2.1 and the QC report require `models/pca_svm_v2_1/model.joblib`.
-- Campaign 07 also requires `cnn_v2.pt` and `transformer_v2.pt` in `models/neural_v2_1/`. See the [neural training script](../iHub_Raman/train_neural_v2.py) for the offline training procedure.
+- The archived neural V2.1 worker requires `cnn_v2.pt` and `transformer_v2.pt` in `models/neural_v2_1/`. See the [neural training script](../iHub_Raman/train_neural_v2.py) for the offline training procedure.
 - The four-model comparison also requires `pca_svm.joblib`, `deepcnn.pt`, and `ramanformer.pt` in `models/literature_v1/`.
 
 ## Archived models
 
-| Endpoint | Archived version | Local source directories |
+| Historical name | Archived version | Local source directories |
 | --- | --- | --- |
 | `pca_svm` | SVM4 v7 multilabel branch. Its four weight files match v5, so it uses the archive's shared copy. | `source/pca_svm/training/` and `source/pca_svm/inference/` |
 | `cnn` | CNN3_1, SE-ResNet1D v3 mixture model | `source/cnn/training/` and `source/cnn/inference/` |

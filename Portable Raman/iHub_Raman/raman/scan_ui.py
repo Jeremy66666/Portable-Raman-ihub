@@ -7,6 +7,7 @@ from .focus_light import FIRST_FRAME_WAIT_MS
 from .linked_scan import build_manual_scan, build_scan, scan_shape
 from .spectrometer import Power, validate_integration
 from .spectrum_ui import profile_text
+from .workflow import XY_CLIP_WARNING_LIMIT
 
 
 def linked_dialog(app, operation, plane, transfer, completion, *, manual_axis=None):
@@ -35,11 +36,17 @@ def linked_dialog(app, operation, plane, transfer, completion, *, manual_axis=No
         ttk.Label(panel, text=f"Focus Z {plane.confirmed_z_mm:.5f} mm   ·   XY only", font=LARGE).pack(anchor="w")
         sample = "Same silicon plane" if plane.calibration_id else "Same focal plane"
     ttk.Label(panel, text=f"{sample}   ·   {profile_text(app.ctl)}").pack(anchor="w", pady=(2, 8))
+    naming = ttk.Frame(panel)
+    naming.pack(fill="x", pady=(0, 6))
+    scan_name = tk.StringVar(win)
+    ttk.Label(naming, text="Scan name").pack(side="left")
+    ttk.Entry(naming, name="scan_name", textvariable=scan_name, font=BASE,
+              width=24).pack(side="left", fill="x", expand=True, padx=6)
     settings = ttk.Frame(panel)
     settings.pack(anchor="w")
     presets = {p.label: p for p in Power}
     power = tk.StringVar(win, value=Power.LOW.label)
-    values = {"integration_ms": tk.StringVar(win, value="100")}
+    values = {"integration_ms": tk.StringVar(win, value="100"), "scan_name": scan_name}
     ttk.Label(settings, text="Power").pack(side="left")
     ttk.Combobox(settings, name="power", textvariable=power, state="readonly",
                  values=tuple(presets), width=9, font=BASE).pack(side="left", padx=(5, 12))
@@ -128,7 +135,8 @@ def linked_dialog(app, operation, plane, transfer, completion, *, manual_axis=No
             output = "Local + VT ARC" if transfer else "Local only"
             exposure.config(text=f"Continuous during XY moves   ·   {preset.value[1]} mW nominal   ·   "
                                  f"{total} {'point' if total == 1 else 'points'} × 1 frame\n"
-                                 f"SDK ON → first frame ≥{FIRST_FRAME_WAIT_MS} ms   ·   {dark}   ·   {output}",
+                                 f"SDK ON → first frame ≥{FIRST_FRAME_WAIT_MS} ms   ·   {dark}   ·   {output}\n"
+                                 f"Saturation warning above {XY_CLIP_WARNING_LIMIT} pixels per frame. Scanning continues.",
                             style="TLabel")
         except ValueError as exc:
             exposure.config(text=str(exc), style="Alert.TLabel")

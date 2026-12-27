@@ -26,6 +26,8 @@ Add-Type -Path $env:RAMAN_BRIDGE_PATH -ReferencedAssemblies $dll,System.dll,Syst
 _SOURCE = Path(__file__).resolve().with_name("HamamatsuManual.cs")
 _UNKNOWN = "Laser OFF is unconfirmed. Check the laser and interlocks immediately under the lab procedure."
 FIRST_OFF_QUERY_MS = 80
+FOCUS_FINAL = "Auto Focus final frame acquired"
+FOCUS_SWEEP_END = "Auto Focus sweep ended"
 
 
 def validate_integration(ms):
@@ -60,7 +62,7 @@ class Power(Enum):
         return power
 
 
-def clean_manual_off(steps, power, *, final_focus=False):
+def clean_manual_off(steps, power, *, final_focus=False, sweep_end=False):
     """Require an uninterrupted OFF sequence in addition to a successful SDK reply."""
     events = [s.partition(" ms ")[2] for s in steps]
     off = "OFF command accepted"
@@ -68,7 +70,10 @@ def clean_manual_off(steps, power, *, final_focus=False):
         return False
     index = events.index(off)
     # A planned pair precedes all reads. A resend after any reading is a fault.
-    paired = (final_focus and index > 0 and events[index-1] == "Auto Focus final frame acquired"
+    if sweep_end != (FOCUS_SWEEP_END in events) or (sweep_end and final_focus):
+        return False
+    ending = FOCUS_SWEEP_END if sweep_end else FOCUS_FINAL
+    paired = ((final_focus or sweep_end) and index > 0 and events[index-1] == ending
               and events[index+1:index+2] == [off])
     if events.count(off) != (2 if paired else 1):
         return False
@@ -246,6 +251,8 @@ class _Bridge:
             raise InterruptedError("Stopped before detector session.")
         final_index = getattr(frames, "focus_final_index", None)
         terminal_received = False
+        sweep_sent = False
+        finish_sweep = None
         dark = power is None
         scan = scan_command is not None
         if scan:
@@ -261,6 +268,8 @@ class _Bridge:
                 raise RuntimeError("Continuous preset, timing or frame budget changed.")
             operation = getattr(plan, "operation", None)
             prefix = "XY" if operation in ("line_scan", "grid_scan") else "FOCUS"
+            if prefix == "FOCUS":
+                finish_sweep = frames.finish_sweep
             command = f"{prefix}_{power.name} {plan.integration_ms} {final_index}"
         else:
             command = "PREVIEW_DARK" if dark else "MANUAL_" + Power.require(power).name
@@ -282,7 +291,7 @@ class _Bridge:
                     frames.note_stop("supervision", exc)
 
         def supervise():
-            nonlocal due, pending
+            nonlocal due, pending, sweep_sent
             if self._proc.stdin.closed:
                 return
             if cancel():
@@ -298,7 +307,10 @@ class _Bridge:
                 except Exception as exc:
                     fail(exc)
                 return
-            if time.monotonic() < due:
+            # Respond to the outstanding heartbeat immediately on a planned
+            # no-focus result. Keep stdin open for the OFF checks, never for Stop.
+            finishing = finish_sweep is not None and finish_sweep.is_set() is True
+            if not finishing and time.monotonic() < due:
                 return
             due = None
             try:
@@ -307,7 +319,12 @@ class _Bridge:
                     self.stop()
                     return
                 reply = b"KEEP\n"
-                if pending is None:
+                if finishing:
+                    if pending is not None or sweep_sent:
+                        raise RuntimeError("Unexpected focus sweep end.")
+                    reply = b"FOCUS_END\n"
+                    sweep_sent = True
+                elif pending is None:
                     pending = 1 if scan else frames.request()
                     if pending is not None:
                         if final_index is not None and (type(pending) is not int or not 1 <= pending <= final_index):
@@ -326,6 +343,8 @@ class _Bridge:
         while True:
             timeout = min(2.5, deadline - time.monotonic()) if scan else 2.5
             message = self.receive(timeout=timeout, supervise=supervise, manual_stop=cancel)
+            if sweep_sent and (message.get("manual_on") is True or "focus_frame" in message):
+                raise RuntimeError("Unexpected frame after focus sweep end.")
             if scan:
                 if "focus_frame" in message:
                     raise RuntimeError("Unexpected Auto Focus response during scan.")
@@ -374,11 +393,11 @@ class _Bridge:
                         dark and message.get("dark_preview_done") is not True):
                     raise RuntimeError("Manual shutdown was not acknowledged.")
                 if not dark and not clean_manual_off(message.get("steps") or [], power,
-                                                     final_focus=terminal_received):
+                                                     final_focus=terminal_received, sweep_end=sweep_sent):
                     raise RuntimeError("Incomplete manual shutdown verification.")
                 if failure is not None:
                     raise _StoppedWithLaserOff(f"{str(failure).rstrip('.')}. Final SDK readback OFF.") from failure
-                if not acknowledged or not (cancel() or terminal_received):
+                if not acknowledged or not (cancel() or terminal_received or sweep_sent):
                     raise _StoppedWithLaserOff("Manual session ended unexpectedly. Final SDK readback OFF.")
                 return message
             if (type(message.get("power_code")) is not int

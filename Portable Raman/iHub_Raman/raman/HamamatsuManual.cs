@@ -37,6 +37,7 @@ public sealed class Hamamatsu
     bool continuousXY;
     int focusTimeoutMs;
     ushort[] finalFocusFrame;
+    bool focusSweepEnded;
     Task<string> next;
     readonly List<string> steps = new List<string>();
     readonly List<string> failures = new List<string>();
@@ -543,6 +544,17 @@ public sealed class Hamamatsu
             if (pointClock != null) CheckFrameDeadline(pointClock);
             if (focusFrameLimit > 0 && elapsed.ElapsedMilliseconds >= focusTimeoutMs)
                 throw new TimeoutException("Continuous illumination watchdog expired");
+            // The full plan reserves 11 fine frames and a repeat after coarse.
+            // End a completed sweep without exposing another frame. EOF still
+            // means immediate interruption, even at these same frame counts.
+            if (reply == "FOCUS_END") {
+                if (continuousXY || focusFrameLimit == 0 || liveCapturing ||
+                        (completed != focusFrameLimit - 12 && completed != focusFrameLimit - 1))
+                    throw new InvalidOperationException("Unexpected focus sweep end");
+                focusSweepEnded = true;
+                Record("Auto Focus sweep ended");
+                return null;
+            }
             bool terminal = limit > 0 && reply == "FRAME_LAST";
             bool start = reply == "FRAME" || terminal;
             if (limit > 0 && start && (index > limit || terminal != (index == limit)))
@@ -595,7 +607,7 @@ public sealed class Hamamatsu
         }
     }
 
-    // Only a normally completed final frame takes this path. Send the second
+    // Only a normally completed frame or focus sweep takes this path. Send the second
     // absolute disable immediately, before waiting for the first status query.
     // EOF (Stop or supervision loss) interrupts the wait. Both ACKs are logged.
     static bool WaitForFirstOffQuery(Stopwatch sinceOff, Task<string> input)
@@ -667,9 +679,8 @@ public sealed class Hamamatsu
                     } finally {
                         shutdownPhase = "setLDPowerEnable(OFF)";
                         Cleanup(RequestOff);
-                        // A completed stationary stream and a final focus frame use the same
-                        // OFF protocol. Never defer the OFF write or wait on a failed shot.
-                        if (sinceOff != null && (scanFrame != null || finalFocusFrame != null) &&
+                        // All planned endings share one OFF protocol. Never defer the OFF write.
+                        if (sinceOff != null && (scanFrame != null || finalFocusFrame != null || focusSweepEnded) &&
                                 failures.Count == 0 && !offCommandFailed &&
                                 !liveCapturing && !next.IsCompleted) {
                             sinceOff.Start();
@@ -694,7 +705,7 @@ public sealed class Hamamatsu
                     shutdownPhase = "final OFF readback";
                     CheckShutdownReading("after manual buffer release", ref retries);
                     // Keep the independent fourth check, without a second wait.
-                    if ((scanFrame != null || finalFocusFrame != null) && failures.Count == 0 &&
+                    if ((scanFrame != null || finalFocusFrame != null || focusSweepEnded) && failures.Count == 0 &&
                             confirmedOff && !mustDisable && !offCommandFailed) {
                         shutdownPhase = operation + " OFF recheck";
                         Record(operation + " OFF recheck");

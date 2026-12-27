@@ -1,6 +1,6 @@
 # Raman ML Analysis in iHub
 
-[Raman_ML_Analysis.ipynb](Raman_ML_Analysis.ipynb) runs the four models from [Campaign 06](../iHub_Raman/portable_Raman_campaigns/06%20Baseline%20vs%20V2.icmp) on a synchronized scan. It uses PCA-SVM V2.1 and the three literature baselines. For the three V2.1 models, use [Campaign 07](../iHub_Raman/NEURAL_V2.md). The notebook does not operate the instrument or submit Globus transfers.
+[Raman_ML_Analysis.ipynb](Raman_ML_Analysis.ipynb) runs the [legacy baseline comparison](../iHub_Raman/make_baseline_campaign.py) on a synchronized scan. It uses PCA-SVM V2.1 and the three literature baselines. For the current High 300 ms pure-sample classifiers, use [Campaign 06](../iHub_Raman/portable_Raman_campaigns/06%20Raman%20Pure%20Model%20Comparison.icmp). The notebook does not operate the instrument or submit Globus transfers.
 
 ## Set up the kernel once
 

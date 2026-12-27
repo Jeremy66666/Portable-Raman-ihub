@@ -1,4 +1,5 @@
 """Exercise the campaign scan path with offline device fixtures and temporary files."""
+import csv
 import hashlib
 import json
 import os
@@ -180,6 +181,13 @@ class LinkedScanTests(WorkflowFixture):
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell required")
     def test_y_line_workflow_through_compiled_bridge_without_usb(self):
+        self.run_y_line_bridge(clipped=False)
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell required")
+    def test_clipping_through_compiled_bridge_including_terminal_frame(self):
+        self.run_y_line_bridge(clipped=True)
+
+    def run_y_line_bridge(self, *, clipped):
         from raman import spectrometer as spec
         from tests.test_integration_driver import _TIMED_HOST, _TIMED_SDK
 
@@ -187,8 +195,11 @@ class LinkedScanTests(WorkflowFixture):
         self.plan = build_manual_scan("line_scan", self.stage.check_ready(),
                                       dict(axis="Y", dy=".05", power="LOW", integration_ms="100"))
         light = FocusLight(self.folder, self.plan, self.cancel, lambda: True, self.ctl.report)
+        sdk = _TIMED_SDK.replace("resolution = 14", "resolution = 16")
+        if clipped:
+            sdk = sdk.replace("1000 + shot);", "1000 + shot); if (enabled == 1 && (shot == 3 || shot == 10)) p[500] = 65535;")
         with patch.object(spec, "_HOST", _TIMED_HOST), patch.object(w, "DLL", __file__), \
-                patch.dict(os.environ, TEST_SDK=_TIMED_SDK.replace("resolution = 14", "resolution = 16"),
+                patch.dict(os.environ, TEST_SDK=sdk,
                            TEST_CASE="delayed", TEST_US="100000", TEST_POWER="1"), \
                 patch.object(w, "ID", ("TEST", "0123")), patch.object(w, "Kinesis", return_value=self.stage):
             w.acquire(self.folder, self.plan, False, self.cancel, self.ctl.report, light=light,
@@ -199,6 +210,11 @@ class LinkedScanTests(WorkflowFixture):
         self.assertEqual(len(self.events), 9)
         self.assertEqual([json.loads((self.folder/f"point_{i:04d}.json").read_bytes())["counts"][0]
                           for i in range(1, 11)], list(range(1001, 1011)))
+        record = json.loads((self.folder/"completion.json").read_bytes())
+        self.assertEqual(record["saturated_points"], [3, 10] if clipped else [])
+        self.assertEqual(record["saturation_warning_points"], [])
+        self.assertTrue(record["illumination"]["off_verified"])
+        self.assertFalse(self.ctl.manual_marker.exists())
         self.assertEqual(len(transfer._files(self.folder)), 14)
 
     def test_stale_ui_blocks_scan_before_opening_devices(self):
@@ -662,6 +678,51 @@ class LinkedScanTests(WorkflowFixture):
         self.check_manifest(self.base / result["session_id"], "Line Scan", 30)
         self.assertAlmostEqual(self.stage.pos["Y"], 8 - 29 * .02)
 
+    def test_named_manual_line(self):
+        from raman.ihub import MLRequest, TransferRequest
+        from raman.machine_learning import read_frames
+        from raman.session_names import latest_session
+
+        self.plan = build_manual_scan("line_scan", self.stage.check_ready(),
+                                      self.values | dict(axis="Y", points="2", scan_name="纯水 01"))
+        self.ctl.focus_plane = None
+        row = self.run_controller()
+        self.assertEqual(row["state"], "SAVED_LOCAL", row["message"])
+        self.assertEqual(row["session_id"], "纯水 01")
+        folder = self.base / "纯水 01"
+        self.check_manifest(folder, "Line Scan", 2)
+        for request in (MLRequest, TransferRequest):
+            self.assertEqual(request(session_id=folder.name).session_id, folder.name)
+        self.assertEqual(len(read_frames(self.base, folder.name, v2=True)["points"]), 2)
+        self.assertEqual(latest_session(self.base), folder.name)
+        self.assertEqual(transfer.results(self.base)[0]["folder"], folder)
+
+    def test_named_focus_grid_keeps_reference(self):
+        self.plan = self.build("grid_scan", nx="2", ny="2", scan_name="R6G 0.1uM_01")
+        row = self.run_controller()
+        self.assertEqual(row["state"], "SAVED_LOCAL", row["message"])
+        self.assertEqual(row["session_id"], "R6G 0.1uM_01")
+        folder = self.base / row["session_id"]
+        self.check_manifest(folder, "Grid Scan", 4)
+        point = json.loads((folder / "point_0001.json").read_bytes())
+        self.assertEqual(point["focus_session_id"], self.ref.session_id)
+
+    def test_bad_scan_name_and_late_collision_do_not_start(self):
+        for name in ("../outside", r"C:\tmp", "CON", "aux.csv", "LPT1", "foo.", "a:b",
+                     "a/b", "a" * 65, "latest", "Laser_Checks", "calibration", w.session_id()):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.ctl.review_home(self.build(scan_name=name))
+        self.plan = self.build(scan_name="DI_water_01")
+        reviewed = self.ctl.review_home(self.plan)
+        code = self.ctl.approve(self.plan, reviewed, focus_settings=self.plan.continuous_settings)
+        folder = self.base / self.plan.scan_name
+        folder.mkdir()
+        with self.assertRaisesRegex(ValueError, "Already exists"):
+            self.ctl.start(code)
+        self.assertEqual(self.ctl.snapshot()["state"], "IDLE")
+        self.assertEqual(list(folder.iterdir()), [])
+        self.sensor.manual_laser.assert_not_called()
+
     def test_linked_rectangular_grid_and_saved_dimensions(self):
         self.plan = self.build("grid_scan", nx="10", ny="25")
         self.run_mock()
@@ -675,6 +736,126 @@ class LinkedScanTests(WorkflowFixture):
             marker.write_text(json.dumps(data | {"plan": data["plan"] | dims}), encoding="utf-8")
             with self.assertRaises(transfer.TransferError):
                 transfer._measurement(self.folder)
+
+    def inject_clipped_samples(self, points=(), *, counts=None):
+        original = self.sensor.capture
+        saved = []
+
+        def capture(*, dark):
+            raw = original(dark=dark)
+            if not dark:
+                if counts is not None:
+                    for index in range(counts[len(saved)]):
+                        raw[index * 101] = 65535
+                elif len(saved) + 1 in points:
+                    raw[0] = raw[600] = raw[2047] = 65535
+                else:
+                    raw[0] = 65534
+                saved.append(list(raw))
+            return raw
+
+        self.sensor.capture = capture
+        return saved
+
+    def test_clipping_manual_grid_keeps_first_middle_and_last_without_retry(self):
+        self.plan = build_manual_scan("grid_scan", self.stage.check_ready(),
+                                      dict(nx=3, ny=2, dx=".02", dy=".03", power="HIGH", integration_ms="300"))
+        clips = [1, 3, 6]
+        saved = self.inject_clipped_samples(clips)
+        with patch.object(w.focus, "measure", wraps=w.focus.measure) as measure:
+            result = self.run_controller()
+        self.assertEqual(result["state"], "SAVED_LOCAL", result["message"])
+        self.assertEqual(measure.call_count, 3)
+        self.assertEqual(len(saved), 6)
+        folder = self.base / result["session_id"]
+        self.check_manifest(folder, "Grid Scan", 6)
+        record = json.loads((folder/"completion.json").read_bytes())
+        self.assertEqual(record["saturated_points"], clips)
+        self.assertEqual(record["point_count"], 6)
+        for i, original in enumerate(saved, 1):
+            frame = json.loads((folder/f"point_{i:04d}.json").read_bytes())
+            self.assertEqual(frame["counts"], original)
+            self.assertEqual(frame["saturated"], i in clips)
+            self.assertEqual(frame["raw_max"], max(original))
+            self.assertEqual(frame["adc_limit"], 65535)
+            if i in clips:
+                self.assertEqual(frame["saturated_pixels"], [0, 600, 2047])
+                self.assertIsNone(frame["score"])
+                self.assertIsNone(frame["focus_metrics"]["snr"])
+                self.assertEqual(frame["peaks"], [])
+            else:
+                self.assertEqual(frame["saturated_pixels"], [])
+                self.assertIsNotNone(frame["score"])
+        with (folder/"spectra.csv").open(newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 6*2048)
+        self.assertEqual([int(r["point"]) for r in rows if r["counts"] == "65535"],
+                         [n for n in clips for _ in range(3)])
+        self.assertEqual(record["saturation_warning_points"], [])
+        self.assertFalse(any("saturat" in event[-1].lower() for event in self.ctl.events))
+
+    def test_clipping_warning_only_above_ten_per_frame(self):
+        counts = [0, 1, 9, 10, 10, 11, 0, 12, 10]
+        self.plan = self.build(axis="Y", points=len(counts))
+        saved = self.inject_clipped_samples(counts=counts)
+        self.run_mock()
+        record = json.loads((self.folder/"completion.json").read_bytes())
+        self.assertEqual(record["point_count"], len(counts))
+        self.assertEqual(record["saturation_warning_limit"], 10)
+        self.assertEqual(record["saturation_warning_points"], [6, 8])
+        self.assertEqual(record["saturated_points"], [2, 3, 4, 5, 6, 8, 9])
+        for i, n in enumerate(counts, 1):
+            point = json.loads((self.folder/f"point_{i:04d}.json").read_bytes())
+            self.assertEqual(point["counts"], saved[i-1])
+            self.assertEqual(point["saturated_pixel_count"], n)
+            self.assertEqual(point["saturation_warning"], n > 10)
+        messages = [event[-1] for event in self.ctl.events]
+        self.assertEqual([m.split("  ·")[0] for m in messages if "SATURATED" in m], ["XY 6/9", "XY 8/9"])
+        self.assertTrue(any("Saturation warnings at 2 of 9 points" in m for m in messages))
+
+    def test_clipping_linked_line_continues_and_preserves_focus_reference(self):
+        self.plan = self.build(axis="X", points=4)
+        self.inject_clipped_samples([2])
+        self.run_mock()
+        self.check_manifest(self.folder, "Line Scan", 4)
+        frame = json.loads((self.folder/"point_0002.json").read_bytes())
+        self.assertEqual(frame["focus_session_id"], self.ref.session_id)
+        self.assertEqual(frame["focus_metrics"]["reason"], "ADC saturation")
+        self.assertEqual(json.loads((self.folder/"completion.json").read_bytes())["saturated_points"], [2])
+
+    def test_clipping_does_not_override_real_shutdown_failure(self):
+        self.inject_clipped_samples([1])
+        self.on_shutdown.side_effect = lambda steps: steps.pop()
+        result = self.run_controller()
+        self.assertEqual(result["state"], "LASER_FAULT")
+        self.assertTrue(self.ctl.manual_marker.is_file())
+        folder = self.base/result["session_id"]
+        self.assertFalse((folder/"completion.json").exists())
+        self.assertEqual(json.loads((folder/"incomplete.json").read_bytes())["saturated_points"], [1])
+        self.assertEqual(json.loads((folder/"incomplete.json").read_bytes())["saturation_warning_points"], [])
+        with self.assertRaises(transfer.TransferError):
+            transfer._files(folder)
+
+    def test_clipping_never_accepts_bad_counts_or_autofocus_evidence(self):
+        for plan, raw, reason in (
+            (self.focus, [65535]*2048, "saturated"),
+            (self.plan, [65536]*2048, "Invalid detector"),
+            (self.plan, [65535]*2047, "Invalid detector"),
+            (self.plan, [65535]*2047+[-1], "Invalid detector"),
+        ):
+            with self.subTest(reason=reason):
+                light = FocusLight(self.folder, plan, self.cancel, lambda: True, self.ctl.report)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    light.receive(1, raw, self.sensor.info)
+                self.assertEqual(light.count, 0)
+                self.assertFalse(light.received.is_set())
+
+    def test_clipping_dark_still_fails_before_any_light_request(self):
+        self.sensor.capture = Mock(return_value=[65535]*2048)
+        with self.assertRaisesRegex(RuntimeError, "Dark frame saturated"):
+            self.run_mock()
+        self.sensor.manual_laser.assert_not_called()
+        self.assertFalse((self.folder/"point_0001.json").exists())
 
     def test_manual_grid_uses_only_xy_and_has_no_focus_dependency(self):
         self.ctl.focus_plane = None

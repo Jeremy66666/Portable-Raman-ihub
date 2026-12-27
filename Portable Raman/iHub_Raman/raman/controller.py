@@ -18,6 +18,7 @@ from .spectrometer import Power, Spectrometer, validate_integration
 from .spectrum_data import current_reference, reference_proposal
 from .zero_focus import ZeroPlan
 from .linked_scan import FocusPlane, ScanPlan
+from .session_names import check_scan_name, valid_session
 from .focus_light import (FocusLight, FocusOffReview, OFF_REVIEW, export_recovered_focus, off_summary,
                           retry_readback_only, saved_repeat_notice)
 
@@ -217,7 +218,7 @@ class Controller:
             if pending.get("operation") in ("line_scan", "grid_scan"):
                 notice = "Scan shutdown needs verification. " + action
                 sid = pending.get("session_id")
-                if isinstance(sid, str) and re.fullmatch(r"raman_\d{8}_\d{6}_[a-f0-9]{8}", sid):
+                if valid_session(sid):
                     try:
                         old = json.loads((self.data / sid / "incomplete.json").read_bytes())
                         timing = off_summary(old.get("laser_steps") or [])
@@ -667,6 +668,7 @@ class Controller:
                 raise RuntimeError("Check controller limit flags and stage settings before scanning.")
             plan.validate()
             if isinstance(plan, ScanPlan):
+                check_scan_name(self.data, plan.scan_name)
                 if plan.manual:
                     return plan.review(self.usb["axes"])
                 if self.focus_plane != plan.reference:
@@ -760,11 +762,17 @@ class Controller:
 
     def _scan(self, plan, reviewed, *, completion=None):
         self._idle()
-        sid = session_id()
+        linked = isinstance(plan, ScanPlan)
+        if linked and plan.scan_name:
+            try:
+                check_scan_name(self.data, plan.scan_name)
+            except ValueError as exc:
+                self.report(state="IDLE", message=str(exc))
+                raise
+        sid = plan.scan_name if linked and plan.scan_name else session_id()
         folder = self.data/sid
         self.frame, self.history = None,[]
         self.display_kind = "Acquisition"
-        linked = isinstance(plan, ScanPlan)
         if linked:
             self.display_kind = f"{plan.label} · {plan.settings_label}"
         profile = copy.deepcopy(self.profile)

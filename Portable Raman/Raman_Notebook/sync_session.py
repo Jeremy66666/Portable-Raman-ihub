@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "iHub_Raman"))
 from raman.machine_learning import read_frames
-from raman.transfer import SESSION_ID
+from raman.session_names import latest_session
 
 MODULES = ("__init__.py", "ml_v2.py", "ml_infer.py", "baseline_models.py", "ml_baselines.py",
            "benchmark_raman/__init__.py", "benchmark_raman/DeepCNN.py",
@@ -71,9 +71,7 @@ def send(files):
 def snapshot(sid, reference=None):
     sessions = ROOT / "sessions"
     if sid == "latest":
-        sid = max((p.name for p in sessions.iterdir() if SESSION_ID.fullmatch(p.name)
-                   and (p / "completion.json").is_file() and not (p / "incomplete.json").exists()),
-                  default="")
+        sid = latest_session(sessions)
     payload = read_frames(sessions, sid, v2=True)
     metrics = []
     for meta in payload["metadata"]:

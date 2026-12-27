@@ -17,6 +17,8 @@
 **/.pytest_cache/
 **/vendor/
 **/sessions/
+/Data_Base/
+/iHub_Raman/run_test.py
 **/Portable_Raman_Environment/
 **/Raman_iHub_Campaigns-*/
 **/*-results.txt
