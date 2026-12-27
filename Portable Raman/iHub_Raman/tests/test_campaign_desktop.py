@@ -7,6 +7,7 @@ import tkinter as tk
 from unittest.mock import Mock, patch
 
 from raman import ihub, spectrum_ui, workflow
+from raman.focus_light import FocusLight
 from raman.linked_scan import FocusPlane, build_manual_scan, build_scan
 from raman.spectrometer import Power
 from raman.zero_focus import ZeroPlan
@@ -34,6 +35,72 @@ class DesktopCampaignTests(WorkflowFixture):
         app.review_plan = Mock()
         app.safe = lambda callback: callback()
         self.id = workflow.session_id()
+
+    def active_window(self):
+        # Model the visible window only. No worker or instrument is started.
+        app, ctl = self.app, self.ctl
+        app.next_refresh = 0.
+        app.tick = Mock()
+        app.foreground = Mock(return_value=False)
+        app.laser_deadline = None
+        self.enterContext(patch.object(app.root, "state", return_value="normal"))
+        self.enterContext(patch.object(app.root, "after"))
+        plan = build_manual_scan("grid_scan", self.stage.check_ready(),
+                                 dict(dx=".05", dy=".05", nx=20, ny=20))
+        ctl.last_ui_tick = 100.
+        ctl.active = True
+        ctl.state["state"] = "SCANNING"
+        ctl.linked_scan = plan
+        ctl.focus_light = FocusLight(self.folder, plan, self.cancel, lambda: True, ctl.report)
+        return app, ctl
+
+    def test_visible_scan_keeps_responding_when_other_window_has_focus(self):
+        app, ctl = self.active_window()
+        with patch("station.time.monotonic", return_value=100.) as clock:
+            app.poll_window()
+            app.laser_focus_out(None)
+            clock.return_value = 100.04
+            app.poll_window()
+            self.assertEqual(ctl.last_ui_tick, 100.04)
+            app.tick.assert_called_once()
+            app.root.after.assert_called_with(40, app.poll_window)
+            # A 690 ms redraw starting 120 ms after the last redraw would
+            # have tripped the former redraw-only 800 ms check.
+            clock.return_value = 100.12
+            app.tick.side_effect = lambda: setattr(clock, "return_value", 100.81)
+            app.poll_window()
+            self.assertEqual(ctl.last_ui_tick, 100.81)
+            self.assertFalse(ctl.cancel.is_set())
+
+    def test_expired_callback_cannot_renew_scan_or_erase_first_stop(self):
+        app, ctl = self.active_window()
+        with patch("station.time.monotonic", return_value=100.91):
+            app.poll_window()
+        self.assertTrue(ctl.cancel.is_set())
+        self.assertEqual(ctl.state["state"], "STOPPING")
+        trigger = ctl.focus_light.record["stop_trigger"]
+        self.assertIn("910 ms", trigger)
+        self.assertIn("800 ms", trigger)
+        ctl.focus_light.note_stop("supervision", "SDK ended")
+        ctl.laser_off("Escape key")
+        self.assertEqual(ctl.focus_light.record["stop_trigger"], trigger)
+        self.assertEqual(sum(s == "STOPPING" for _, s, _ in ctl.events), 1)
+
+    def test_hidden_window_stops_and_does_not_refresh_heartbeat(self):
+        app, ctl = self.active_window()
+        app.root.state.return_value = "iconic"
+        app.poll_window()
+        self.assertTrue(ctl.cancel.is_set())
+        self.assertEqual(ctl.last_ui_tick, 0.)
+        self.assertIn("hidden", ctl.focus_light.record["stop_trigger"])
+
+    def test_unresponsive_redraw_stops_before_next_refresh(self):
+        app, ctl = self.active_window()
+        with patch("station.time.monotonic", return_value=100.) as clock:
+            app.tick.side_effect = lambda: setattr(clock, "return_value", 100.83)
+            app.poll_window()
+        self.assertTrue(ctl.cancel.is_set())
+        self.assertIn("830 ms while refreshing", ctl.focus_light.record["stop_trigger"])
 
     def widgets(self, root=None):
         if root is None:
@@ -480,7 +547,7 @@ class DesktopCampaignTests(WorkflowFixture):
             self.assertTrue(self.app.review_plan.call_args.kwargs["linked"])
             done.cancel()
         sid = workflow.session_id()
-        show = Mock(return_value=dict(state="SAVED_LOCAL", session_id=sid, point=10,
+        show = Mock(return_value=dict(state="SAVED_LOCAL", session_id=sid, point=10, total=10, scan_type="line_scan",
                                       manual_z_mm=2., confirmed_z_mm=None))
         client = ihub.Raman(self.ctl, show)
         result = client.line_scan(ihub.ScanRequest.model_validate(None))
@@ -492,7 +559,7 @@ class DesktopCampaignTests(WorkflowFixture):
 
     def test_completed_scan_only_and_text(self):
         request = ihub.ScanRequest(session_id=self.id, focus_id="a"*32)
-        show = Mock(return_value=dict(state="SAVED_LOCAL", session_id=self.id, point=10,
+        show = Mock(return_value=dict(state="SAVED_LOCAL", session_id=self.id, point=10, total=10, scan_type="line_scan",
                                       confirmed_z_mm=2.1))
         client = ihub.Raman(self.ctl, show)
         with self.assertRaises(ihub.IntersectCapabilityError):
@@ -512,3 +579,56 @@ class DesktopCampaignTests(WorkflowFixture):
         self.assertIn("10 points", result.message)
         self.assertIn("2.10000 mm", result.message)
         self.assertIn("Globus SUCCEEDED", result.message)
+
+    def test_variable_scan_result_requires_reviewed_total_and_operation(self):
+        request = ihub.ScanRequest(session_id=self.id)
+        show = Mock()
+        client = ihub.Raman(self.ctl, show)
+        for op, n in (("line_scan", 30), ("grid_scan", 250)):
+            row = dict(state="SAVED_LOCAL", session_id=workflow.session_id(), scan_type=op,
+                       point=n, total=n, confirmed_z_mm=2.1)
+            show.return_value = row
+            run = getattr(client, op)
+            self.assertEqual(run(request).point_count, n)
+            for change in (dict(total=None), dict(point=n-1), dict(total=n+1), dict(scan_type="other")):
+                show.return_value = row | change
+                with self.assertRaises(ihub.IntersectCapabilityError):
+                    run(request)
+
+    def test_manual_line_edit_length_then_change_axis(self):
+        self.prepare_scan()
+        self.app.before_operation = Mock(side_effect=lambda ready: ready())
+        self.app.launch("Y")
+        points = self.field("points")
+        review = self.button("Review scan...")
+        self.assertEqual(points.get(), "10")
+        for invalid in ("", "0", "3.2", "101"):
+            points.set(invalid)
+            self.assertTrue(review.instate(["disabled"]))
+        points.set("30")
+        self.field("axis").set("X")
+        self.assertEqual(points.get(), "30")
+        self.assertTrue(review.instate(["!disabled"]))
+        review.invoke()
+        plan = self.app.review_plan.call_args.args[0]
+        self.assertTrue(plan.manual)
+        self.assertEqual((plan.nx, plan.ny, plan.exposure_count), (30, 1, 30))
+        self.app.review_plan.call_args.kwargs["completion"].cancel()
+
+    def test_linked_grid_custom_counts(self):
+        self.prepare_scan()
+        done = self.app.show_acquisition("grid_scan", self.id, "a"*32, "")
+        self.button("Check USB").invoke()
+        review = self.button("Review scan...")
+        self.assertEqual((self.field("nx").get(), self.field("ny").get()), ("10","10"))
+        self.field("ny").set("41")
+        self.assertTrue(review.instate(["disabled"]))
+        self.field("ny").set("25")
+        self.assertTrue(review.instate(["!disabled"]))
+        self.assertTrue(any("250 points × 1 frame" in str(w["text"]) for w in self.widgets()
+                            if w.winfo_class()=="TLabel"))
+        review.invoke()
+        plan = self.app.review_plan.call_args.args[0]
+        self.assertFalse(plan.manual)
+        self.assertEqual((plan.nx, plan.ny, plan.exposure_count), (10, 25, 250))
+        done.cancel()

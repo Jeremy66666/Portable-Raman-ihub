@@ -330,6 +330,37 @@ class LinkedScanTests(WorkflowFixture):
         self.on_frame.side_effect = lambda index: self.ctl.laser_off("Escape key")
         self.assert_stopped_during_first_frame()
 
+    def test_window_timeout_and_first_off_on_are_separate_failures(self):
+        self.plan = self.build("grid_scan", nx="20", ny="20")
+        def gap(rows):
+            self.ctl.ui_phase = "drawing the spectrum"
+            # Make only the scan watchdog see a gap, independently of the mock UI clock.
+            with patch.object(self.ctl, "last_ui_tick", time.monotonic() - 1.1):
+                self.assertFalse(self.ctl.focus_light.ui_alive())
+
+        def interrupted(steps):
+            reason = "Laser OFF not confirmed after enable check (enable=1)"
+            steps[steps.index("1000 ms OFF command accepted")+1:] = [
+                "1017 ms getLDPowerEnable=1", "1018 ms ERROR " + reason, "1039 ms OFF command accepted",
+                "1056 ms getLDPowerEnable=0", "1076 ms getLDPowerEnable=0", "1096 ms getLDPowerEnable=0"]
+            raise RuntimeError(reason)
+
+        self.on_move.side_effect = gap
+        self.on_shutdown.side_effect = interrupted
+        result = self.run_controller()
+        self.assertEqual(result["state"], "LASER_FAULT", result["message"])
+        self.assertTrue(self.ctl.manual_marker.exists())
+        self.assertIn("Interrupted scan. Immediate OFF check.", result["message"])
+        self.assertIn("SDK read ON at +17 ms", result["message"])
+        self.on_frame.assert_called_once_with(1)
+        folder = self.base / result["session_id"]
+        record = json.loads((folder/"incomplete.json").read_bytes())
+        self.assertIn("drawing the spectrum", record["illumination"]["stop_trigger"])
+        self.assertIn("enable=1", record["shutdown_error"])
+        self.assertFalse((folder/"completion.json").exists())
+        with self.assertRaises(transfer.TransferError):
+            transfer._files(folder)
+
     def test_guard_stops_on_changed_position_during_detector_wait(self):
         self.on_frame.side_effect = lambda index: self.stage.pos.update(X=6.0004)
         result = self.run_controller()
@@ -604,6 +635,46 @@ class LinkedScanTests(WorkflowFixture):
         self.ctl.last_probe = 0
         with self.assertRaisesRegex(RuntimeError, "Check USB"):
             self.ctl.review_home(plan)
+
+    def test_variable_points_bounds_and_time_budget(self):
+        for invalid in ("", "1.5", "-1", "0", 101, True, 2.0):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.build(points=invalid)
+        for nx, ny in ((1, 30), (10, 41), (2, 101), ("3.0", 10)):
+            with self.subTest(nx=nx, ny=ny), self.assertRaises(ValueError):
+                self.build("grid_scan", nx=nx, ny=ny)
+        self.assertEqual(list(self.build(points="1").grid()), [(6., 8.)])
+        self.assertEqual(self.build("grid_scan", nx=20, ny=20).exposure_count, 400)
+        with self.assertRaisesRegex(ValueError, "session limit"):
+            self.build("grid_scan", nx=10, ny=25, integration_ms=10000)
+        with self.assertRaises(ValueError):
+            self.build(axis="Y", points="30", dy=".2")
+        with self.assertRaises(ValueError):
+            replace(self.plan, nx=3).validate()
+
+    def test_manual_line_30_reports_actual_count(self):
+        self.ctl.focus_plane = None
+        self.plan = build_manual_scan("line_scan", self.stage.check_ready(),
+                                      self.values | dict(axis="Y", points="30"))
+        result = self.run_controller()
+        self.assertEqual(result["state"], "SAVED_LOCAL", result["message"])
+        self.assertEqual((result["scan_type"], result["point"], result["total"]), ("line_scan", 30, 30))
+        self.check_manifest(self.base / result["session_id"], "Line Scan", 30)
+        self.assertAlmostEqual(self.stage.pos["Y"], 8 - 29 * .02)
+
+    def test_linked_rectangular_grid_and_saved_dimensions(self):
+        self.plan = self.build("grid_scan", nx="10", ny="25")
+        self.run_mock()
+        self.check_manifest(self.folder, "Grid Scan", 250)
+        self.assertAlmostEqual(self.stage.pos["X"], 6.09)
+        self.assertAlmostEqual(self.stage.pos["Y"], 7.52)
+        marker = self.folder / "completion.json"
+        data = json.loads(marker.read_bytes())
+        self.assertEqual((data["plan"]["nx"], data["plan"]["ny"]), (10, 25))
+        for dims in (dict(nx=9), dict(nx=1, ny=250), dict(ny=None)):
+            marker.write_text(json.dumps(data | {"plan": data["plan"] | dims}), encoding="utf-8")
+            with self.assertRaises(transfer.TransferError):
+                transfer._measurement(self.folder)
 
     def test_manual_grid_uses_only_xy_and_has_no_focus_dependency(self):
         self.ctl.focus_plane = None

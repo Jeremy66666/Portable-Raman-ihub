@@ -4,7 +4,7 @@ from tkinter import ttk
 
 from .appearance import BASE, LARGE
 from .focus_light import FIRST_FRAME_WAIT_MS
-from .linked_scan import build_manual_scan, build_scan
+from .linked_scan import build_manual_scan, build_scan, scan_shape
 from .spectrometer import Power, validate_integration
 from .spectrum_ui import profile_text
 
@@ -15,9 +15,9 @@ def linked_dialog(app, operation, plane, transfer, completion, *, manual_axis=No
     if manual_axis is not None and (not manual or transfer or
             manual_axis not in (("XY",) if grid else ("X", "Y"))):
         raise ValueError("Invalid local scan selection.")
-    title = "Grid Scan · 10 × 10" if grid else "Line Scan · 10 points"
+    title = "Grid Scan" if grid else "Line Scan"
     if manual:
-        title = "Manual Grid Scan · 10 × 10" if grid else "Manual 1D Scan · 10 points"
+        title = "Manual Grid Scan" if grid else "Manual 1D Scan"
     win, panel = app.dialog(title)
     reviewing = False
     # Only a desktop launch has already run its own automatic USB check.
@@ -46,11 +46,22 @@ def linked_dialog(app, operation, plane, transfer, completion, *, manual_axis=No
     ttk.Label(settings, text="Integration (ms/frame)").pack(side="left")
     ttk.Spinbox(settings, name="integration_ms", textvariable=values["integration_ms"],
                 from_=100, to=10000, increment=1, width=7, font=BASE).pack(side="left", padx=(5, 12))
-    if not grid:
+    shape = ttk.Frame(panel)
+    shape.pack(anchor="w", pady=(4, 0))
+    if grid:
+        counts = (("nx", "X points"), ("ny", "Y points"))
+    else:
+        counts = (("points", "Points"),)
         values["axis"] = tk.StringVar(win, value=manual_axis or "Y")
-        ttk.Label(settings, text="Line axis").pack(side="left")
-        ttk.Combobox(settings, name="axis", textvariable=values["axis"], state="readonly",
-                     values=("X", "Y"), width=3, font=BASE).pack(side="left", padx=5)
+        ttk.Label(shape, text="Line axis").pack(side="left")
+        ttk.Combobox(shape, name="axis", textvariable=values["axis"], state="readonly",
+                     values=("X", "Y"), width=3, font=BASE).pack(side="left", padx=(5, 12))
+    for key, label in counts:
+        values[key] = tk.StringVar(win, value="10")
+        ttk.Label(shape, text=label).pack(side="left")
+        ttk.Spinbox(shape, name=key, textvariable=values[key], from_=2 if grid else 1,
+                    to=100, increment=1, width=5, font=BASE).pack(side="left", padx=(5, 12))
+    ttk.Label(shape, text="2–100 per axis · 400 total max" if grid else "1–100 points").pack(side="left")
     exposure = ttk.Label(panel)
     exposure.pack(anchor="w", pady=(4, 8))
     box = ttk.LabelFrame(panel, text="Samples (mm)", padding=6)
@@ -97,19 +108,8 @@ def linked_dialog(app, operation, plane, transfer, completion, *, manual_axis=No
         if manual:
             heading.config(text="Current (mm)   " + "   ".join(
                 f"{a} {checked['axes'][a]['mm']:.5f}" for a in "XYZ") if checked else "Check USB for current XYZ")
-        try:
-            ms = validate_integration(values["integration_ms"].get())
-            Power.require(preset)
-            reuse = not manual and plane.matches_dark(preset.name, ms)
-            dark = "Reuse Auto Focus dark" if reuse else "Capture one new dark"
-            output = "Local + VT ARC" if transfer else "Local only"
-            exposure.config(text=f"Continuous during XY moves   ·   {preset.value[1]} mW nominal   ·   "
-                                 f"{100 if grid else 10} points × 1 frame\n"
-                                 f"SDK ON → first frame ≥{FIRST_FRAME_WAIT_MS} ms   ·   {dark}   ·   {output}")
-        except ValueError as exc:
-            exposure.config(text=str(exc))
+        moving = "XY" if grid else values["axis"].get()
         if not grid:
-            moving = values["axis"].get()
             fixed = "Y" if moving == "X" else "X"
             direction.config(text=f"Blank start = current position   ·   {fixed} fixed after approach")
             # Keep each axis's typed settings when switching directions.
@@ -118,6 +118,23 @@ def linked_dialog(app, operation, plane, transfer, completion, *, manual_axis=No
                 if entries[key].instate(["disabled"]) != (axis == fixed):
                     entries[key].configure(textvariable=fixed_step if axis == fixed else values[key],
                                            state="disabled" if axis == fixed else "normal")
+        try:
+            nx, ny = scan_shape(operation, moving, {k: values[k].get().strip() for k, _ in counts})
+            total = nx * ny
+            ms = validate_integration(values["integration_ms"].get())
+            Power.require(preset)
+            reuse = not manual and plane.matches_dark(preset.name, ms)
+            dark = "Reuse Auto Focus dark" if reuse else "Capture one new dark"
+            output = "Local + VT ARC" if transfer else "Local only"
+            exposure.config(text=f"Continuous during XY moves   ·   {preset.value[1]} mW nominal   ·   "
+                                 f"{total} {'point' if total == 1 else 'points'} × 1 frame\n"
+                                 f"SDK ON → first frame ≥{FIRST_FRAME_WAIT_MS} ms   ·   {dark}   ·   {output}",
+                            style="TLabel")
+        except ValueError as exc:
+            exposure.config(text=str(exc), style="Alert.TLabel")
+            note.config(text="")
+            review_btn.state(["disabled"])
+            return
         try:
             plan, _ = plan_now()
             xs, ys = zip(*plan.grid())

@@ -20,8 +20,8 @@ from raman.capabilities import CAPABILITIES as REGISTERED
 CAPABILITIES = {name: REGISTERED[name] for name in ("Portable_Raman", "Globus_Transfer")}
 OWNER = {method: name for name, methods in CAPABILITIES.items() for method in methods}
 SCANS = {
-    "line_scan": ("04 Calibration Auto Focus Line Scan and Transfer", "10-point X or Y line"),
-    "grid_scan": ("05 Calibration Auto Focus Grid Scan and Transfer", "10 × 10 grid"),
+    "line_scan": ("04 Calibration Auto Focus Line Scan and Transfer", "X or Y line with adjustable point count"),
+    "grid_scan": ("05 Calibration Auto Focus Grid Scan and Transfer", "grid with adjustable X and Y point counts"),
 }
 OPERATIONS = {
     "open_controller": ("00 Open Raman Controller",

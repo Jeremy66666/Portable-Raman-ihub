@@ -3,7 +3,7 @@
   "run_id": "0b2468ff-e471-4e94-8ca9-5402bad84336",
   "name": "04 Calibration Auto Focus Line Scan and Transfer",
   "user": "system",
-  "description": "Review silicon calibration, then approve Auto Focus on the sample. Choose power, integration and spacing for the 10-point X or Y line scan locally. After the scan is saved, transfer its folder to VT ARC and show the transfer result.",
+  "description": "Review silicon calibration, then approve Auto Focus on the sample. Choose power, integration and spacing for the adjustable X or Y line scan locally. After the scan is saved, transfer its folder to VT ARC and show the transfer result.",
   "selected_broker_id": "2",
   "task_groups": [
     {
@@ -101,7 +101,7 @@
                         "$ref": "#/components/schemas/ScanResult"
                       }
                     },
-                    "description": "Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."
+                    "description": "Set X and Y point counts locally at fixed Z. Continuous illumination includes XY moves."
                   },
                   "subscribe": {
                     "message": {
@@ -114,7 +114,7 @@
                         "$ref": "#/components/schemas/ScanRequest"
                       }
                     },
-                    "description": "Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."
+                    "description": "Set X and Y point counts locally at fixed Z. Continuous illumination includes XY moves."
                   }
                 },
                 "line_scan": {
@@ -129,7 +129,7 @@
                         "$ref": "#/components/schemas/ScanResult"
                       }
                     },
-                    "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+                    "description": "Set line axis and point count locally at fixed Z. Continuous illumination includes moves."
                   },
                   "subscribe": {
                     "message": {
@@ -142,7 +142,7 @@
                         "$ref": "#/components/schemas/ScanRequest"
                       }
                     },
-                    "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+                    "description": "Set line axis and point count locally at fixed Z. Continuous illumination includes moves."
                   }
                 },
                 "open_controller": {
@@ -687,7 +687,7 @@
                         "$ref": "#/components/schemas/ScanResult"
                       }
                     },
-                    "description": "Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."
+                    "description": "Set X and Y point counts locally at fixed Z. Continuous illumination includes XY moves."
                   },
                   "subscribe": {
                     "message": {
@@ -700,7 +700,7 @@
                         "$ref": "#/components/schemas/ScanRequest"
                       }
                     },
-                    "description": "Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."
+                    "description": "Set X and Y point counts locally at fixed Z. Continuous illumination includes XY moves."
                   }
                 },
                 "line_scan": {
@@ -715,7 +715,7 @@
                         "$ref": "#/components/schemas/ScanResult"
                       }
                     },
-                    "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+                    "description": "Set line axis and point count locally at fixed Z. Continuous illumination includes moves."
                   },
                   "subscribe": {
                     "message": {
@@ -728,7 +728,7 @@
                         "$ref": "#/components/schemas/ScanRequest"
                       }
                     },
-                    "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+                    "description": "Set line axis and point count locally at fixed Z. Continuous illumination includes moves."
                   }
                 },
                 "open_controller": {
@@ -1273,7 +1273,7 @@
                         "$ref": "#/components/schemas/ScanResult"
                       }
                     },
-                    "description": "Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."
+                    "description": "Set X and Y point counts locally at fixed Z. Continuous illumination includes XY moves."
                   },
                   "subscribe": {
                     "message": {
@@ -1286,7 +1286,7 @@
                         "$ref": "#/components/schemas/ScanRequest"
                       }
                     },
-                    "description": "Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."
+                    "description": "Set X and Y point counts locally at fixed Z. Continuous illumination includes XY moves."
                   }
                 },
                 "line_scan": {
@@ -1301,7 +1301,7 @@
                         "$ref": "#/components/schemas/ScanResult"
                       }
                     },
-                    "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+                    "description": "Set line axis and point count locally at fixed Z. Continuous illumination includes moves."
                   },
                   "subscribe": {
                     "message": {
@@ -1314,7 +1314,7 @@
                         "$ref": "#/components/schemas/ScanRequest"
                       }
                     },
-                    "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+                    "description": "Set line axis and point count locally at fixed Z. Continuous illumination includes moves."
                   }
                 },
                 "open_controller": {
@@ -1748,7 +1748,7 @@
                   "$ref": "#/components/schemas/ScanResult"
                 }
               },
-              "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+              "description": "Set line axis and point count locally at fixed Z. Continuous illumination includes moves."
             },
             "subscribe": {
               "message": {
@@ -1761,7 +1761,7 @@
                   "$ref": "#/components/schemas/ScanRequest"
                 }
               },
-              "description": "Review ten X or Y positions at fixed Z. Continuous illumination includes moves."
+              "description": "Set line axis and point count locally at fixed Z. Continuous illumination includes moves."
             }
           }
         },

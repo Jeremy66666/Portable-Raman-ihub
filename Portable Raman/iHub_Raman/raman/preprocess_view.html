@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'">
+<title>Raman spectra · Processing &amp; quality</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f7f9;color:#132e40;font:14px/1.45 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main,header>div{max-width:1390px;margin:auto;padding:0 clamp(16px,3.2vw,52px)}
+header{background:#102e40;color:white;border-top:4px solid #17b4a4;padding:23px 0}
+header>div,.bar,.row,.steps,.key{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;justify-content:space-between}
+.mark{letter-spacing:.15em;text-transform:uppercase;font-size:11px;font-weight:700;color:#86e7da}
+h1{font-size:clamp(23px,2.1vw,32px);line-height:1.25;margin:5px 0;font-weight:600;letter-spacing:-.025em}
+.id{color:#c6d9e4;font:13px/1.5 Consolas,monospace;overflow-wrap:anywhere}
+.steps{gap:24px}.steps>div{padding:0 0 0 18px;border-left:1px solid #486172}.steps b{font-size:26px;font-weight:600;display:block}.steps small{color:#c6d9e4;font-size:12px}
+a{color:#0b6274;text-decoration:none;font-weight:600}a:hover{text-decoration:underline}
+.links{display:flex;flex-wrap:wrap;gap:8px 18px}button,select{font:inherit;font-weight:600;color:#12384e;border-radius:6px;border:1px solid #c3d0da;background:white;padding:6px 11px;cursor:pointer}button:disabled{opacity:.4;cursor:default}
+button:enabled:hover,select:hover{border-color:#178b82}button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #3186cd;outline-offset:3px}
+.bar{padding:16px 0}.group{display:flex;align-items:center;gap:7px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+article,section{border:1px solid #dae3e8;background:white;border-radius:10px;overflow:hidden}
+article{padding:14px 17px 7px}h2{font-size:16px;margin:0;font-weight:650;letter-spacing:-.01em}
+h2 span{color:#607789;font-size:13px;font-weight:500;margin-left:6px}
+.key{justify-content:flex-start;color:#526779;font-size:12px;margin:4px 0 3px;gap:12px}
+.key i{display:inline-block;width:14px;height:3px;border-radius:2px;vertical-align:middle;margin-right:5px}
+svg{width:100%;height:clamp(176px,22vh,240px);display:block;overflow:hidden}
+svg text{fill:#516777;font:11.5px "Segoe UI",sans-serif}svg .cross{stroke:#305163;stroke-dasharray:3 3}svg path{fill:none;stroke-linejoin:round}
+.note{font-size:13px;color:#4b6273;margin:8px 0 15px}.status{padding:12px 16px;margin-bottom:14px;border:1px solid #c6e5dd;background:#ecf8f5;border-left:4px solid #008477;border-radius:6px}
+.issue{background:#fff6ea;border-color:#f2ddc1;border-left-color:#bd6019}.issue strong,.warn{color:#94430f}.good{color:#08756c}
+#pos{color:#465c6b}#read{font-size:12px;color:#4d6677;margin:0 0 8px;min-height:18px}
+section{margin:18px 0 10px;padding:16px}section .row{margin-bottom:12px}.scroll{max-height:320px;overflow:auto}
+table{width:100%;border-collapse:separate;border-spacing:0;text-align:right;white-space:nowrap;font-size:13px}td,th{padding:7px 12px;border-bottom:1px solid #e3e9ed}th{background:#eff4f7;position:sticky;top:0;font-weight:600}td:first-child,th:first-child,td:last-child,th:last-child{text-align:left}
+tr.active td{background:#e8f5f4}td button{border:0;background:transparent;padding:0;color:#02695f;text-decoration:underline}
+footer{color:#536b7c;font-size:13px;padding:2px 0 28px}
+@media(max-width:810px){.grid{grid-template-columns:1fr}.steps>div{padding-left:8px}.steps{gap:12px}.steps b{font-size:20px}header{padding:17px 0}article{padding:12px 10px 4px}}
+</style></head>
+<body><header><div><div><div class="mark">Portable Raman &nbsp; / &nbsp; 08</div><h1>Spectral processing &amp; quality</h1><div class="id" id="sid"></div></div>
+<div class="steps"><div><small>Scan points</small><b id="total"></b></div><div><small>Processed</small><b id="done"></b></div><div><small>Passed model QC</small><b id="pass"></b></div></div></div></header>
+<main><div class="bar"><div class="group"><button type="button" id="prev" aria-label="Previous point">‹</button><select id="pick" aria-label="Scan point"></select><button type="button" id="next" aria-label="Next point">›</button></div>
+<div id="pos"></div><div class="group"><label for="range">View</label><select id="range"><option value="330,3200">330–3200 cm⁻¹</option><option value="400,1800">400–1800 cm⁻¹</option><option value="460,580">460–580 cm⁻¹</option><option value="all">Full detector</option></select></div></div>
+<div class="status" id="state" aria-live="polite"><strong id="decision"></strong> &nbsp; <span id="why"></span></div>
+<div class="grid" id="plots"></div><div class="note" id="read">Move the pointer across a plot to compare the same Raman shift in all four panels.</div>
+<div class="row"><span id="darkinfo"></span><span id="axisinfo"></span></div>
+<section><div class="row"><h2>Scan points <span>V2 quality checks</span></h2><div class="links"><a href="detector.csv" download>↓ Detector CSV</a><a href="aligned.csv" download>↓ Aligned CSV</a><a href="qc.csv" download>↓ QC CSV</a></div></div>
+<div class="scroll"><table><thead><tr><th>Point</th><th>X · mm</th><th>Y · mm</th><th>Z · mm</th><th>Peak bin · cm⁻¹</th><th>Similarity</th><th>Residual</th><th>Model QC</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="note" id="limits"></div></section>
+<footer>Peak bin is the highest baseline-corrected detector bin from 330 to 3200 cm⁻¹. No peak fitting or chemical prediction is performed. A rejected spectrum can still be inspected. Normalized intensities describe shape and do not measure concentration.</footer>
+</main>
+<script id="input" type="application/json">%%REPORT_DATA%%</script>
+<script>
+"use strict";
+const d=JSON.parse(document.getElementById("input").textContent), el=id=>document.getElementById(id);
+const text=(id,s)=>{el(id).textContent=s}, fmt=(v,p=3)=>Number.isFinite(v)?v.toFixed(p):"–";
+text("sid",d.session);text("total",d.qc.length);text("done",d.processed);text("pass",d.accepted+" / "+d.qc.length);
+text("axisinfo",d.axis_status+" axis  ·  "+(d.offset>=0?"+":"")+fmt(d.offset)+" cm⁻¹");
+text("darkinfo","Dark  ·  "+(d.dark_source?"from "+d.dark_source:"this session")+"  ·  "+d.qc[0].dark_integration_ms+" ms  ·  "+(d.dark_laser==="OFF"?"OFF recorded":"OFF field absent"));
+text("limits","Reference similarity ≥ "+fmt(d.qc[0].min_similarity,5)+"    ·    PCA residual ≤ "+fmt(d.qc[0].recon_limit,5)+"    ·    Rejected spectra are excluded from target calls in 07.");
+const blue="#265cbe",teal="#008273",amber="#be6518",purple="#704bab";
+const labels=[["Detector signal","counts",["Raw",blue],["Dark",amber]],["Dark subtracted","counts",["Raw − dark",teal],["Estimated baseline",amber]],["Baseline corrected","counts",["Aligned at 2 cm⁻¹",blue]],["Normalized spectrum","0–1",["CNN and Transformer input",purple]]];
+const canvases=labels.map(([name,unit,...traces],i)=>{
+ const a=document.createElement("article");
+ a.innerHTML='<h2>0'+(i+1)+' &nbsp; '+name+' <span>'+unit+'</span></h2><div class="key">'+traces.map(([key,color])=>'<span><i style="background:'+color+'"></i>'+key+'</span>').join("")+'</div><svg role="img" aria-label="'+name+'"></svg>';
+ el("plots").appendChild(a);return a.querySelector("svg")
+});
+d.qc.forEach((row,i)=>{
+ el("pick").add(new Option("Point "+row.point+" / "+d.qc.length,i));
+ const tr=el("rows").insertRow(),b=document.createElement("button");b.textContent="Point "+row.point;
+ b.onclick=()=>{el("pick").value=i;render();el("pick").scrollIntoView({block:"center"})};tr.insertCell().appendChild(b);
+ [fmt(row.x_mm,5),fmt(row.y_mm,5),fmt(row.z_mm,5),fmt(row.peak_cm_1,2),fmt(row.similarity),fmt(row.residual)].forEach(v=>tr.insertCell().textContent=v);
+ const cell=tr.insertCell();cell.className=row.status==="PASS"?"good":"warn";cell.textContent=row.status;cell.title=row.reason;
+});
+
+const hint=el("read").textContent;
+let plotInfo=[];
+function draw(svg,k,x,ys,lo,hi){
+ const w=svg.clientWidth,h=svg.clientHeight,L=50,R=w-13,T=10,B=h-42;
+ const range=x.map((v,i)=>i).filter(i=>x[i]>=lo && x[i]<=hi);
+ const values=ys.flatMap(y=>range.map(i=>y[i])).filter(Number.isFinite);
+ if(!values.length){svg.innerHTML='<text x="50%" y="50%" text-anchor="middle">No processed spectrum for this point</text>';return null}
+ let low=Math.min(...values),high=Math.max(...values);const margin=Math.max(0.01,(high-low)*.07);
+ low-=margin;high+=margin;if(k===3){low=-.025;high=1.025}
+ const X=v=>L+(v-lo)/(hi-lo)*(R-L),Y=v=>B-(v-low)/(high-low)*(B-T);
+ let out="";
+ for(let j=0;j<=4;j++){
+  const a=k===3?j/4:low+(high-low)*(.05+.9*j/4),y=Y(a);
+  out+='<line x1="'+L+'" y1="'+y+'" x2="'+R+'" y2="'+y+'" stroke="#e2eaf0"/><text x="'+(L-6)+'" y="'+(y+4)+'" text-anchor="end">'+fmt(a,k===3?2:0)+'</text>';
+ }
+ const count=w<400?3:5;
+ for(let j=0;j<=count;j++){
+  const a=lo+(hi-lo)*j/count;
+  out+='<text x="'+X(a)+'" y="'+(B+16)+'" text-anchor="'+(j===0?'start':j===count?'end':'middle')+'">'+fmt(a,0)+'</text>'
+ }
+ out+='<text x="'+((L+R)/2)+'" y="'+(h-3)+'" text-anchor="middle">Raman shift (cm⁻¹)</text>';
+ ys.forEach((series,n)=>{
+  const line=range.filter(i=>Number.isFinite(series[i])).map(i=>X(x[i]).toFixed(2)+","+Y(series[i]).toFixed(2)).join(" L");
+  if(line)out+='<path d="M'+line+'" stroke="'+labels[k][n+2][1]+'" stroke-width="1.35"/>'
+ });
+ svg.innerHTML=out+'<line class="cross" visibility="hidden" y1="'+T+'" y2="'+B+'"/>';
+ svg.onpointermove=e=>{
+  const v=lo+Math.max(0,Math.min(1,(e.clientX-svg.getBoundingClientRect().left-L)/(R-L)))*(hi-lo);
+  const summary=[fmt(v,1)+" cm⁻¹"];
+  plotInfo.forEach(p=>{
+   if(!p)return;
+   const c=p.svg.querySelector(".cross");c.setAttribute("x1",p.X(v));c.setAttribute("x2",p.X(v));c.setAttribute("visibility","visible");
+   if(v<p.x[0]||v>p.x.at(-1))return;
+   let i=0,j=p.x.length-1;while(j-i>1){const mid=(i+j)>>1;if(p.x[mid]<v)i=mid;else j=mid}
+   if(Math.abs(p.x[j]-v)<Math.abs(p.x[i]-v))i=j;
+   p.ys.forEach((series,s)=>{if(Number.isFinite(series[i]))summary.push(labels[p.k][s+2][0]+" "+fmt(series[i],p.k===3?4:1))});
+  });text("read",summary.join("    ·    "))
+ };
+ svg.onpointerleave=()=>{document.querySelectorAll(".cross").forEach(line=>line.setAttribute("visibility","hidden"));text("read",hint)};
+ return {svg,k,x,ys,X}
+}
+function render(){
+ const i=+el("pick").value,r=d.qc[i],p=d.curves[i],raw=d.raw[i],sub=raw.map((v,j)=>v-d.dark[j]);
+ const baseline=sub.map((v,j)=>p&&j>=90?v-p.corrected[j-90]:null);
+ const bounds=el("range").value==="all"?[d.axis[0],d.axis.at(-1)]:el("range").value.split(",").map(Number);
+ el("prev").disabled=i===0;el("next").disabled=i===d.qc.length-1;
+ text("pos","Y "+fmt(r.y_mm,5)+" mm  ·  "+(r.power||"")+"  ·  "+r.integration_ms+" ms  ·  Peak bin "+fmt(r.peak_cm_1,2)+" cm⁻¹");
+ el("state").classList.toggle("issue",r.status!=="PASS");text("decision",r.status==="PASS"?"Passed model QC":p?"Processed · rejected by model QC":"Preprocessing failed");
+ text("why",r.reason||"Within the V2 training-domain limits.");text("read",hint);
+ [...el("rows").rows].forEach((tr,n)=>tr.classList.toggle("active",n===i));
+ const data=[[raw,d.dark],[sub,baseline],p?[p.aligned]:[],p?[p.normalized]:[]];
+ plotInfo=canvases.map((s,n)=>draw(s,n,n<2?d.axis:d.grid,data[n],...bounds))
+}
+el("prev").onclick=()=>{el("pick").selectedIndex--;render()};el("next").onclick=()=>{el("pick").selectedIndex++;render()};
+el("pick").onchange=el("range").onchange=render;window.addEventListener("resize",render);render()
+</script></body></html>

@@ -6,6 +6,39 @@ from .motion import COUNTS_PER_MM, LEGACY_MAX_MM, POSITION_TOLERANCE, home_snaps
 from .spectrometer import Power, validate_integration
 
 
+def validate_shape(operation, axis, nx, ny):
+    """Validate the same X/Y dimensions at review and when reading a saved scan."""
+    if any(type(n) is not int or not 1 <= n <= 100 for n in (nx, ny)):
+        raise ValueError("Use whole point counts from 1 to 100 per axis.")
+    if operation == "line_scan":
+        if axis not in ("X", "Y") or (ny if axis == "X" else nx) != 1:
+            raise ValueError("Line Scan requires X or Y with one position on the fixed axis.")
+    elif operation == "grid_scan":
+        if axis != "XY" or min(nx, ny) < 2 or nx * ny > 400:
+            raise ValueError("Grid needs 2–100 points per axis and at most 400 points total.")
+    else:
+        raise ValueError("Choose Line or Grid.")
+    return nx, ny
+
+
+def scan_shape(operation, axis, values):
+    def points(key):
+        v = values.get(key, 10)
+        if isinstance(v, str):
+            v = v.strip()
+            if not (v.isascii() and v.isdecimal() and len(v) <= 3):
+                raise ValueError("Enter a whole number of points per moving axis (max 100).")
+            return int(v)
+        return v
+
+    if operation == "line_scan":
+        n = points("points")
+        nx, ny = (n, 1) if axis == "X" else (1, n)
+    else:
+        nx, ny = points("nx"), points("ny")
+    return validate_shape(operation, axis, nx, ny)
+
+
 @dataclass(frozen=True)
 class FocusPlane:
     session_id: str
@@ -59,11 +92,17 @@ class ScanPlan:
     power: str = "LOW"
     integration_ms: int = 100
     axis: str = "Y"
+    nx: int | None = None
+    ny: int | None = None
 
     def __post_init__(self):
         # The original grid constructor had no axis argument.
         if self.operation == "grid_scan" and self.axis == "Y":
             object.__setattr__(self, "axis", "XY")
+        if self.nx is None and self.ny is None:
+            nx, ny = scan_shape(self.operation, self.axis, {})
+            object.__setattr__(self, "nx", nx)
+            object.__setattr__(self, "ny", ny)
 
     @property
     def preset(self):
@@ -74,14 +113,6 @@ class ScanPlan:
     @property
     def settings_label(self):
         return f"{self.preset.label} · {self.preset.value[1]} mW nominal · {self.integration_ms} ms/frame"
-
-    @property
-    def nx(self):
-        return 10 if self.axis in ("X", "XY") else 1
-
-    @property
-    def ny(self):
-        return 10 if self.axis in ("Y", "XY") else 1
 
     @property
     def exposure_count(self):
@@ -109,7 +140,8 @@ class ScanPlan:
 
     @property
     def label(self):
-        name = "Grid 10 × 10" if self.operation == "grid_scan" else f"Line {self.axis} {self.nx} × {self.ny}"
+        kind = "Grid" if self.operation == "grid_scan" else f"Line {self.axis}"
+        name = f"{kind} {self.nx} × {self.ny}"
         return "Manual " + name if self.manual else name
 
     def grid(self):
@@ -119,16 +151,14 @@ class ScanPlan:
 
     def validate(self, rows=None):
         ref = self.reference
-        if self.operation not in ("grid_scan", "line_scan"):
-            raise ValueError("Choose Line or Grid.")
-        if self.operation == "line_scan" and self.axis not in ("X", "Y"):
-            raise ValueError("Choose X or Y for Line Scan.")
-        if self.operation == "grid_scan" and self.axis != "XY":
-            raise ValueError("Grid Scan requires both X and Y.")
+        validate_shape(self.operation, self.axis, self.nx, self.ny)
         Power.require(self.preset)
         if type(self.integration_ms) is not int:
             raise ValueError("Enter a whole number of milliseconds for the scan.")
         validate_integration(self.integration_ms)
+        # Fail before motion when the SDK's existing continuous-session cap would be exceeded.
+        if self.light_timeout_s > 1569:
+            raise ValueError("This scan exceeds the 1569 s session limit. Reduce points or integration.")
         if not all(isfinite(v) for v in (self.start_x, self.start_y, self.dx, self.dy,
                                          self.sample_z, *self.origin.values())):
             raise ValueError("Enter finite scan settings.")
@@ -200,6 +230,7 @@ def build_manual_scan(operation, rows, values):
 def build_scan(operation, reference, rows, values):
     origin = {a: rows[a]["mm"] for a in "XYZ"}
     axis = "XY" if operation == "grid_scan" else values.get("axis", "Y")
+    nx, ny = scan_shape(operation, axis, values)
     integration_ms = validate_integration(values.get("integration_ms", 100))
     try:
         limits = {a: (float(values.get(a+"lo", 0)), float(values.get(a+"hi", LEGACY_MAX_MM[a]))) for a in "XY"}
@@ -208,9 +239,10 @@ def build_scan(operation, reference, rows, values):
         # The approach may move both axes. Only the steps depend on line direction.
         x = origin["X"] if values.get("start_x", "") == "" else float(values["start_x"])
         y = origin["Y"] if values.get("start_y", "") == "" else float(values["start_y"])
-        dx = float(values["dx"]) if axis != "Y" else 0.
-        dy = float(values["dy"]) if axis != "X" else 0.
+        dx = float(values["dx"]) if nx > 1 else 0.
+        dy = float(values["dy"]) if ny > 1 else 0.
     except (ValueError, KeyError, TypeError):
         raise ValueError("Check the start and signed step in mm, and X/Y limits in Scan Setup.") from None
     return ScanPlan(operation, reference, origin, limits, x, y, dx, dy,
-                    power=values.get("power", "LOW"), integration_ms=integration_ms, axis=axis).validate(rows)
+                    power=values.get("power", "LOW"), integration_ms=integration_ms, axis=axis,
+                    nx=nx, ny=ny).validate(rows)

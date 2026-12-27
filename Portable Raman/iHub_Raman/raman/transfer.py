@@ -189,9 +189,19 @@ def _measurement(session):
     _require(data.get("status") == "COMPLETED" and data.get("simulated") is False
              and data.get("session_id") == session.name, "Only completed instrument scans can be uploaded.")
     if "scan_type" in data:
-        kind, points = {"line_scan": ("Line Scan", 10), "grid_scan": ("Grid Scan", 100)}.get(
-            data["scan_type"], (None, None))
+        kind = {"line_scan": "Line Scan", "grid_scan": "Grid Scan"}.get(data["scan_type"])
         plan = data["plan"]
+        sized = "nx" in plan or "ny" in plan
+        if sized:
+            from .linked_scan import validate_shape
+            try:
+                nx, ny = validate_shape(data["scan_type"], plan.get("axis"), plan.get("nx"), plan.get("ny"))
+            except ValueError as exc:
+                raise TransferError("Invalid saved scan dimensions.") from exc
+            points = nx * ny
+        else:
+            # Before adjustable scans, these dimensions were implicit in the operation.
+            points = 10 if kind == "Line Scan" else 100
         ref = plan["reference"]
         if "manual_z_mm" in ref:
             if set(ref) == {"manual_z_mm"}:
@@ -207,9 +217,10 @@ def _measurement(session):
             _require(SESSION_ID.fullmatch(ref["session_id"]) and ref["session_id"] != session.name
                      and 0 < ref["confirmed_z_mm"] <= ref["maximum"], "Invalid linked scan record.")
         _require(kind and "zero_search" not in data and plan["operation"] == data["scan_type"]
-                 and data.get("point_count") == points and data.get("focus_count") == 0,
+                 and type(data.get("point_count")) is int and data["point_count"] == points
+                 and data.get("focus_count") == 0,
                  "Invalid linked scan record.")
-        if "illumination" in data or os.path.lexists(session / "illumination.json"):
+        if sized or "illumination" in data or os.path.lexists(session / "illumination.json"):
             _scan_light(session, data)
         return kind, marker, first, data
     return "Auto Focus" if "zero_search" in data else "Scan", marker, first, data

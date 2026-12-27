@@ -320,8 +320,9 @@ class FocusLight:
         self.received.set()
 
     def note_stop(self, reason, error):
+        # The SDK can report a second failure while responding to a local stop.
+        self.record.setdefault("stop_trigger", str(error))
         self.cancel.set()
-        self.record["stop_trigger"] = str(error)
 
     def _stream(self, sensor, owner):
         try:

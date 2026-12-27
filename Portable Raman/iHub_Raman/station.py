@@ -473,7 +473,8 @@ class Station:
         self.raman.append("Auto Focus · Set power, integration and Z range in the Auto Focus window.")
         self.raman.append(spectrum_ui.profile_text(self.ctl))
         self.raman.append("Globus destination  "+transfer.DESTINATION)
-        self.tick()
+        self.next_refresh = 0.
+        self.poll_window()
 
     def button(self,group,title,fn,idle=True,style="TButton"):
         b=ttk.Button(group,text=title,style=style,command=lambda:self.safe(fn))
@@ -851,7 +852,9 @@ class Station:
             preset=f"{plan.preset.label} · {plan.integration_ms} ms"
             xs,ys=zip(*plan.grid())
             source="Manual" if plan.manual else "Focus"
-            limits=(f"Continuous XY · {plan.exposure_count} points · {plan.light_timeout_s} s timeout · X {min(xs):g}–{max(xs):g}"
+            count=plan.exposure_count
+            limits=(f"Continuous XY · {plan.nx} × {plan.ny} = {count} {'point' if count == 1 else 'points'}"
+                    f" · {plan.light_timeout_s} s timeout · X {min(xs):g}–{max(xs):g}"
                     f"  Y {min(ys):g}–{max(ys):g} · {source} Z {plan.sample_z:.5f} mm")
         else:
             name=f"{plan.nx}×{plan.ny} scan"
@@ -1327,6 +1330,40 @@ class Station:
             for b in self.idle_controls:
                 b.state(["disabled"])
 
+    def window_heartbeat(self):
+        """Only the Tk event loop can acknowledge that the controls are responsive."""
+        ctl = self.ctl
+        visible = self.root.state() in ("normal", "zoomed")
+        now = time.monotonic()
+        if not visible:
+            ctl.last_ui_tick = 0.
+            if ctl.focus_light is not None or ctl.linked_scan is not None or ctl.live is not None:
+                ctl.laser_off("Controller window hidden.")
+            return
+        # A late callback must never renew an expired scan before a worker sees it.
+        if ctl.focus_light is not None and not ctl.cancel.is_set():
+            issue = ctl.scan_ui_issue(now)
+            if issue:
+                ctl.laser_off(issue)
+        ctl.last_ui_tick = now
+
+    def poll_window(self):
+        # Run both jobs on Tk. A blocked event loop cannot keep a laser session alive.
+        ctl = self.ctl
+        self.window_heartbeat()
+        if time.monotonic() >= self.next_refresh:
+            ctl.ui_phase = "refreshing controls"
+            try:
+                self.tick()
+            except Exception:
+                ctl.last_ui_tick = 0.
+                ctl.laser_off("Controller refresh failed.")
+                raise
+            self.window_heartbeat()
+            ctl.ui_phase = "waiting for window events"
+            self.next_refresh = time.monotonic() + .120
+        self.root.after(40 if ctl.focus_light is not None else 120, self.poll_window)
+
     def tick(self):
         with self.ctl.lock:
             s=self.ctl.snapshot()
@@ -1387,7 +1424,9 @@ class Station:
                     self.plot.zoom=None
                 if kind=="Silicon reference":
                     self.plot.subtract=True
+                self.ctl.ui_phase = "drawing the spectrum"
                 self.show_frame(frame,kind,history)
+                self.ctl.ui_phase = "refreshing controls"
                 if kind=="Silicon reference" and frame:
                     self.plot.zoom=(460.,580.)
                     self.plot.render()
@@ -1458,11 +1497,6 @@ class Station:
             seconds=max(0,int(self.laser_deadline-time.monotonic()+.99))
             message=f"Ready · {self.power.get()} · {seconds} s to start. Laser OFF cancels."
         self.message.config(text=message)
-        if self.root.state() in ("normal","zoomed"):
-            self.ctl.last_ui_tick=time.monotonic()
-        elif manual or focusing or linked:
-            self.ctl.laser_off("Window not visible")
-        self.root.after(120,self.tick)
 
     def check_startup_usb(self, request, ack, done, ok):
         """Acknowledge only a new, completed check from this controller."""

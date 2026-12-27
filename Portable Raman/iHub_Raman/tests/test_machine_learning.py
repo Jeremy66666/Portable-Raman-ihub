@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from intersect_sdk import IntersectCapabilityError
 from pydantic import ValidationError
 
 from raman.ihub import MachineLearning, MLRequest, schema, SERVICES
@@ -35,8 +36,8 @@ class SavedSpectraTests(unittest.TestCase):
         doc = schema(MachineLearning)
         self.assertEqual(SERVICES[MachineLearning].service, ML_SERVICE)
         self.assertEqual(set(doc["capabilities"]["Machine_Learning"]["endpoints"]),
-                         {"pca_svm", "pca_svm_v2", "cnn", "transformer", "baseline_cnn",
-                          "baseline_pca_svm", "baseline_ramanformer", "baseline_compare"})
+                         {"pca_svm", "pca_svm_v2", "cnn", "transformer", "cnn_v2", "transformer_v2", "baseline_cnn",
+                          "baseline_pca_svm", "baseline_ramanformer", "baseline_compare", "preprocess_spectra"})
         self.assertEqual(set(doc["capabilities"]["Machine_Learning"]["endpoints"]),
                          CAPABILITIES["Machine_Learning"])
         self.assertEqual(len(set(h.service for h in SERVICES.values())), 3)
@@ -44,6 +45,24 @@ class SavedSpectraTests(unittest.TestCase):
             MLRequest(session_id="../secret")
         with self.assertRaises(ValidationError):
             MLRequest(session_id=self.sid, power="HIGH")
+
+    @patch("raman.preprocess_report.preprocess_spectra")
+    def test_preprocess_saved_session(self, export):
+        export.return_value = dict(session_id=self.sid, point_count=2, accepted=1, rejected=1,
+                                   report_folder="Machine_Learning/reports/test",
+                                   message="1 of 2 accepted", raw_shift=[331., 333.],
+                                   raw_counts=[210., 570.], aligned_shift=[332.], normalized=[0.8])
+        app = MachineLearning(SimpleNamespace(data=self.root))
+        result = app.preprocess_spectra(MLRequest(session_id=self.sid))
+        export.assert_called_once_with(self.root, self.sid)
+        self.assertEqual(result.model_dump(), export.return_value)
+        export.return_value.update(accepted=0, rejected=2, aligned_shift=[], normalized=[],
+                                   message="0 of 2 accepted")
+        rejected = app.preprocess_spectra(MLRequest(session_id=self.sid))
+        self.assertEqual(rejected.model_dump(), export.return_value)
+        export.side_effect = ValueError("Incomplete session")
+        with self.assertRaisesRegex(IntersectCapabilityError, "Incomplete session"):
+            app.preprocess_spectra(MLRequest(session_id=self.sid))
 
     @patch("raman.machine_learning.subprocess.run")
     def test_exact_measurement_only(self, run):
@@ -98,6 +117,40 @@ class SavedSpectraTests(unittest.TestCase):
         self.assertEqual(result.points[0].candidates, ["Methylene Blue"])
         self.assertIn("calibrated axis +6.213", result.message)
         self.assertIn("REJECTED (ADC saturation)", result.message)
+
+    @patch("raman.machine_learning.subprocess.run")
+    def test_neural_v2_shares_axis_and_qc_without_publishing_rejected_candidates(self, run):
+        self.setup_axis(6.213)
+        capability = MachineLearning(SimpleNamespace(data=self.root))
+        for name in ("cnn_v2", "transformer_v2"):
+            run.return_value.stdout = json.dumps(dict(version=name + ".1", threshold=.50, rows=[
+                dict(scores=[.40, .50, .49], reason=""),
+                dict(scores=None, reason="outside training range", raw_scores=[.99, .01, .1])]))
+            result = getattr(capability, name)(MLRequest(session_id=self.sid))
+            self.assertEqual(result.model, name)
+            self.assertEqual(Path(run.call_args.args[0][-2]).name, "ml_neural_v2.py")
+            self.assertEqual(run.call_args.args[0][-1], name)
+            data = json.loads(run.call_args.kwargs["input"])
+            self.assertEqual(data["shift_cm_1"], self.axis)
+            self.assertEqual((data["points"][0][0], data["dark"][0]), (11, 10))
+            self.assertEqual(result.points[0].candidates, ["Methylene Blue"])
+            self.assertEqual(result.points[1].candidates, [])
+            self.assertEqual(result.points[1].scores, [])
+            self.assertIn("1/2 accepted | 1 rejected", result.message)
+            self.assertIn("REJECTED (outside training range) | audit only", result.message)
+
+    @patch("raman.machine_learning.subprocess.run")
+    def test_neural_v2_distinguishes_unknown_and_rejected_and_checks_version(self, run):
+        self.setup_axis(0.)
+        run.return_value.stdout = json.dumps(dict(version="transformer_v2.1", threshold=.50, rows=[
+            dict(scores=[.40, .49, .49], reason=""),
+            dict(scores=None, reason="ADC saturation", raw_scores=None)]))
+        with self.assertRaisesRegex(ValueError, "Incompatible"):
+            ml.predict("cnn_v2", self.root, self.sid)
+        result = ml.predict("transformer_v2", self.root, self.sid)
+        self.assertIn("Point 1: UNKNOWN", result["message"])
+        self.assertIn("Point 2: REJECTED (ADC saturation)", result["message"])
+        self.assertNotIn("audit only", result["message"])
 
     @patch("raman.machine_learning.subprocess.run")
     def test_v2_does_not_guess_or_recalibrate(self, run):

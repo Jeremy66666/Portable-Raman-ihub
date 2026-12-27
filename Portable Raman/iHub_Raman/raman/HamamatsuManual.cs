@@ -221,7 +221,7 @@ public sealed class Hamamatsu
             !Int32.TryParse(parts[1], style, culture, out ms) ||
             !Int32.TryParse(parts[2], style, culture, out count) ||
             ms < 100 || ms > 10000 || ms * 1000 != ExposureUs ||
-            (xy ? (count != 10 && count != 100) || (darkExposureUs != ExposureUs && linkedDarkUs != ExposureUs)
+            (xy ? count < 1 || count > 400 || (darkExposureUs != ExposureUs && linkedDarkUs != ExposureUs)
                 : count < 17 || count > 513 || darkExposureUs != ExposureUs) ||
             !confirmedOff || mustDisable || restoreLow || offCommandFailed || liveFrames != 0)
             throw new InvalidOperationException("Invalid continuous timing, dark reference or frame budget");

@@ -22,6 +22,7 @@ from .focus_light import (FocusLight, FocusOffReview, OFF_REVIEW, export_recover
                           retry_readback_only, saved_repeat_notice)
 
 MANUAL_LASER = ("LASER_STARTING", "LASER_ENABLED", "LASER_STOPPING")
+SCAN_UI_TIMEOUT_S = .8
 
 
 class Controller:
@@ -44,6 +45,7 @@ class Controller:
                           total=0, task_id="", destination=transfer.DESTINATION, simulated=False)
         self.last_probe = 0
         self.last_ui_tick = 0.
+        self.ui_phase = "waiting for window events"
         self.focus_light = None
         self.linked_scan = None
         self.live = None
@@ -221,6 +223,9 @@ class Controller:
                         timing = off_summary(old.get("laser_steps") or [])
                         if timing:
                             point = f" Point {pending['point']}." if "point" in pending else ""
+                            record = old.get("illumination", {})
+                            if record.get("session_id") == sid and record.get("stop_at_final_frame") is False:
+                                point = " Interrupted scan. Immediate OFF check."
                             return f"{notice}{point} {timing}"
                     except (OSError, ValueError, TypeError, AttributeError):
                         pass
@@ -616,6 +621,8 @@ class Controller:
         """Idempotent OFF request, including while the SDK is opening."""
         with self.lock:
             if self.focus_light is not None or self.linked_scan is not None:
+                if self.focus_light is not None and not self.cancel.is_set():
+                    self.focus_light.note_stop("local_request", reason)
                 return self.stop()
             if self.active and self.state["state"] in MANUAL_LASER:
                 self.cancel.set()
@@ -740,6 +747,17 @@ class Controller:
                     message=f"Silicon repeat at Z {plane.confirmed_z_mm:.5f} mm. SDK OFF. "
                             "Review the silicon peak and Apply to continue.")
 
+    def scan_ui_issue(self, now):
+        if self.closing:
+            return "Controller closing."
+        if not self.last_ui_tick:
+            return "Controller window hidden or not ready."
+        gap = now - self.last_ui_tick
+        if gap >= SCAN_UI_TIMEOUT_S:
+            return (f"Controller unresponsive for {gap*1000:.0f} ms while {self.ui_phase} "
+                    f"(limit {SCAN_UI_TIMEOUT_S*1000:.0f} ms).")
+        return ""
+
     def _scan(self, plan, reviewed, *, completion=None):
         self._idle()
         sid = session_id()
@@ -752,11 +770,13 @@ class Controller:
         profile = copy.deepcopy(self.profile)
         light = None
         def ui_alive():
-            return not self.closing and time.monotonic() - self.last_ui_tick < .8
+            issue = self.scan_ui_issue(time.monotonic())
+            if issue and light is not None:
+                light.note_stop("ui", issue)
+            return not issue
         def scan_checkpoint():
             if not ui_alive():
-                self.cancel.set()
-                raise InterruptedError("Scan stopped. Keep the controller visible and responsive.")
+                raise InterruptedError(light.record["stop_trigger"])
         if linked:
             if self.manual_marker.exists() or not ui_alive():
                 raise RuntimeError("Check shutdown and keep the scan window visible.")
@@ -814,6 +834,7 @@ class Controller:
                    if isinstance(plan, ScanPlan) else prefix + "Checking laser OFF and stage feedback before Z Home.")
         return self._queue("SCANNING", message,
             run, session_id=sid, point=0,total=plan.nx*plan.ny,simulated=False,
+            scan_type=plan.operation if linked else None,
             task_id="",destination="",completion=completion,confirmed_z_mm=None,manual_z_mm=None)
 
     def _upload(self, folder, *, campaign=False):
@@ -846,5 +867,8 @@ class Controller:
             elif self.active and self.state["state"] in ("SCANNING","SIMULATING","STOPPING","PAUSED","PAUSING","DARK","HOMING","MOVING","CHECKING_AXES","CALIBRATING"):
                 self.cancel.set()
                 self.hold.clear()
-                self.report(state="STOPPING",message="Stopping. Verify the laser and motion at the instrument.")
+                if self.state["state"] != "STOPPING":
+                    reason = self.focus_light.record.get("stop_trigger") if self.focus_light else None
+                    self.report(state="STOPPING",message="Stopping. " + (f"{reason} " if reason else "") +
+                                "Verify the laser and motion at the instrument.")
             return self.snapshot()

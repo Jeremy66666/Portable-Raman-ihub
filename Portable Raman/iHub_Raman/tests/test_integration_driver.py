@@ -201,7 +201,7 @@ class MockIntegrationTests(unittest.TestCase):
     @staticmethod
     def xy_frames(count=10, ms=100, power=spec.Power.LOW):
         frames = Mock(focus_final_index=count, wheel=None)
-        frames.plan.validate.return_value = Mock(operation="line_scan" if count == 10 else "grid_scan",
+        frames.plan.validate.return_value = Mock(operation="line_scan" if count < 100 else "grid_scan",
                                                  exposure_count=count, preset=power, integration_ms=ms)
         frames.request.side_effect = range(1, count + 1)
         return frames
@@ -230,6 +230,11 @@ class MockIntegrationTests(unittest.TestCase):
 
     def test_xy_grid_100_linked_dark_one_interval_across_ring_wraps(self):
         self.check_xy_run(100, 100, spec.Power.HIGH, linked=True)
+
+    def test_xy_custom_frame_limits(self):
+        self.check_xy_run(1, 100, spec.Power.LOW, linked=False)
+        self.check_xy_run(30, 100, spec.Power.LOW, linked=False)
+        self.check_xy_run(250, 100, spec.Power.LOW, linked=True)
 
     def test_xy_line_10_fresh_dark_at_low_and_custom_medium_timing(self):
         self.check_xy_run(10, 100, spec.Power.LOW, linked=False)
@@ -268,7 +273,7 @@ class MockIntegrationTests(unittest.TestCase):
                     sdk.configure_integration(215)
                 if state in ("budget", "linked_focus"):
                     sdk.link_dark(100)
-                frames = self.xy_frames(17 if state in ("budget", "linked_focus") else 10,
+                frames = self.xy_frames({"budget": 401, "linked_focus": 17}.get(state, 10),
                                         215 if state == "changed" else 100)
                 if state == "linked_focus":
                     frames.plan.validate.return_value.operation = None

@@ -6,6 +6,8 @@ import re
 import sys
 import time
 
+import psutil
+
 from raman.desktop import (LAUNCHER, SDK, STOPPING, STOP_REQUEST, STOP_BLOCKED, STOP_COMPLETE,
                            Signal, running, unique)
 from raman.start_services import DEDICATED, DOCKER, FORMAT, OWNERS, ROOT, _run, local_context
@@ -50,6 +52,45 @@ def require_sdk_idle():
                            "No process was terminated.")
 
 
+def require_idle_analysis():
+    """These local inference workers can run without holding the instrument SDK."""
+    workers = {ntpath.normcase(str(ROOT / "iHub_Raman" / "raman" / file))
+               for file in ("ml_infer.py", "ml_v2.py", "ml_neural_v2.py", "ml_baselines.py",
+                            "preprocess_worker.py")}
+    for proc in psutil.process_iter(["name"]):
+        if (proc.info["name"] or "").lower() not in ("python.exe", "pythonw.exe"):
+            continue
+        try:
+            args = proc.cmdline()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+        if any(ntpath.normcase(arg) in workers for arg in args[1:]):
+            raise RuntimeError("Raman analysis is running. Wait for it to finish before stopping.")
+
+
+def require_idle_campaigns(rows):
+    """A running Campaign can be between device operations or doing analysis."""
+    if not any(state in ("running", "restarting") for state, _ in rows.values()):
+        return
+    from raman.hub_health import local_session
+
+    with local_session() as hub:
+        hub.broker()
+        data = hub.request("GET", "campaign/runs?status=ACTIVE&limit=100")
+    runs = data.get("runs", data.get("items")) if isinstance(data, dict) else data
+    if (not isinstance(runs, list) or len(runs) >= 100 or
+            isinstance(data, dict) and (data.get("total", len(runs)) != len(runs) or data.get("next"))):
+        raise RuntimeError("Could not verify all active iHub Campaigns. Check iHub before stopping.")
+    # Only the known PCL broker/orchestrator pair is independent of this station.
+    pcl = "http://ihub-campaign-orchestrator:8000"
+    for row in runs:
+        if not (isinstance(row, dict) and type(row.get("broker_id")) is int
+                and row["broker_id"] == 1 and row.get("orchestrator_url") in (pcl, pcl + "/")):
+            raise RuntimeError("A Raman or unidentified iHub Campaign is active. "
+                               "Wait for it to finish before stopping Portable Raman.")
+    report("No blocking Raman Campaigns.")
+
+
 def close_controller():
     if not running():
         report("Raman controller is already closed.")
@@ -87,12 +128,18 @@ def stop():
     with exclusive(LAUNCHER), exclusive(STOPPING):
         report_pending()
         require_sdk_idle()
-        close_controller()
-        require_sdk_idle()
-        if running():
-            raise RuntimeError("The station is still open.")
+        require_idle_analysis()
         env = local_context()
         initial = inventory(env)
+        require_idle_campaigns(initial)
+        close_controller()
+        require_sdk_idle()
+        require_idle_analysis()
+        if running():
+            raise RuntimeError("The station is still open.")
+        if inventory(env) != initial:
+            raise RuntimeError("Docker state changed during shutdown. Check again.")
+        require_idle_campaigns(initial)
         for name in reversed(DEDICATED):
             row = initial.get(name)
             if not row or row[0] in ("exited", "created"):
@@ -131,6 +178,9 @@ def main():
             rows = inventory(local_context())
             for name in DEDICATED:
                 report(f"{name}: {rows.get(name, ('absent',))[0]}")
+            require_sdk_idle()
+            require_idle_analysis()
+            require_idle_campaigns(rows)
         else:
             stop()
     except (OSError, RuntimeError, ValueError) as exc:

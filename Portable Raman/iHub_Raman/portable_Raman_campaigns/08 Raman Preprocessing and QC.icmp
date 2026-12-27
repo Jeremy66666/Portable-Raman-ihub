@@ -1,0 +1,1059 @@
+{
+  "id": "a8e2f0a6-20d8-4975-a78d-7b0fc143211b",
+  "run_id": "587504ea-5eab-410c-ba06-67ae079c8e91",
+  "name": "08 Raman Preprocessing and QC",
+  "user": "system",
+  "description": "Edit session_id once in Saved scan. Run to compare the raw and normalized spectra for point 1. Open the report path in the Text preview to review all positions and export detector, aligned and QC data. Only saved local spectra are read. No predictions or acquisition.",
+  "selected_broker_id": "2",
+  "task_groups": [
+    {
+      "id": "fa391313-30bc-4958-9a6e-01d75d8eec9b",
+      "tasks": [
+        {
+          "id": "ff5f5567-fcd7-409e-a2be-33dfab16aed1",
+          "hierarchy": "json-text",
+          "capability": "JSON Text",
+          "operation_id": "source",
+          "task_dependencies": [],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 30,
+            "y": 480
+          },
+          "json_text_data": {
+            "name": "Saved scan",
+            "textContent": "{\n  \"session_id\": \"\"\n}",
+            "manifest": [
+              {
+                "pointer": "/session_id",
+                "displayName": "session_id",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        {
+          "id": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+          "hierarchy": "capability",
+          "capability": "Machine_Learning",
+          "operation_id": "preprocess_spectra",
+          "task_dependencies": [],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 566,
+            "y": 480
+          },
+          "capability_metadata": {
+            "name": "Machine_Learning",
+            "created_at": "2026-12-21T17:50:48.114760",
+            "broker_id": 2,
+            "service_id": 18,
+            "last_lifecycle_message": "2026-12-21T18:46:43.440860",
+            "lifecycle_error": null,
+            "lifecycle_error_at": null,
+            "endpoints_schema": {
+              "endpoints": {
+                "baseline_cnn": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "Liu-style DeepCNN adapted to three Raman mixture labels."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "Liu-style DeepCNN adapted to three Raman mixture labels."
+                  }
+                },
+                "baseline_compare": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/ComparisonResult"
+                      }
+                    },
+                    "description": "Compare V2.1 and three literature controls on one session. Save pointwise CSV locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "Compare V2.1 and three literature controls on one session. Save pointwise CSV locally."
+                  }
+                },
+                "baseline_pca_svm": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "Literature PCA and RBF-SVM control. No engineered bands or projection features."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "Literature PCA and RBF-SVM control. No engineered bands or projection features."
+                  }
+                },
+                "baseline_ramanformer": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "RamanFormer classifier adapted to three mixture labels."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "RamanFormer classifier adapted to three mixture labels."
+                  }
+                },
+                "cnn": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "Score the same targets using the SE-ResNet1D mixture model."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "Score the same targets using the SE-ResNet1D mixture model."
+                  }
+                },
+                "cnn_v2": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "SE-ResNet1D V2.1 on the saved Raman axis with shared V2 spectral quality checks."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "SE-ResNet1D V2.1 on the saved Raman axis with shared V2 spectral quality checks."
+                  }
+                },
+                "pca_svm": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "Score R6G, methylene blue and adenine using the archived PCA-SVM mixture model."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "Score R6G, methylene blue and adenine using the archived PCA-SVM mixture model."
+                  }
+                },
+                "pca_svm_v2": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "Experimental PCA-SVM with session-axis alignment. Compare against known samples."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "Experimental PCA-SVM with session-axis alignment. Compare against known samples."
+                  }
+                },
+                "preprocess_spectra": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/PreprocessResult"
+                      }
+                    },
+                    "description": "Preview point one before and after processing. Export all spectra and V2 quality checks locally."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "Preview point one before and after processing. Export all spectra and V2 quality checks locally."
+                  }
+                },
+                "transformer": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "Score the same targets using the ViT-1D mixture model."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "Score the same targets using the ViT-1D mixture model."
+                  }
+                },
+                "transformer_v2": {
+                  "publish": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLResult"
+                      }
+                    },
+                    "description": "ViT-1D V2.1 on the saved Raman axis with shared V2 spectral quality checks."
+                  },
+                  "subscribe": {
+                    "message": {
+                      "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                      "contentType": "application/json",
+                      "traits": {
+                        "$ref": "#/components/messageTraits/commonHeaders"
+                      },
+                      "payload": {
+                        "$ref": "#/components/schemas/MLRequest"
+                      }
+                    },
+                    "description": "ViT-1D V2.1 on the saved Raman axis with shared V2 spectral quality checks."
+                  }
+                }
+              },
+              "events": {},
+              "status": {
+                "type": "string",
+                "title": "Status"
+              },
+              "description": "Analyze saved spectra at each measured position without any device access.",
+              "components": {
+                "schemas": {
+                  "IntersectCoreStatus": {
+                    "description": "Core status information about the INTERSECT-SDK Service as a whole.",
+                    "properties": {
+                      "uptime": {
+                        "format": "duration",
+                        "title": "Uptime",
+                        "type": "string"
+                      },
+                      "logical_cpus": {
+                        "title": "Logical CPUs",
+                        "type": "integer"
+                      },
+                      "physical_cpus": {
+                        "title": "Physical CPUs",
+                        "type": "integer"
+                      },
+                      "cpu_percentages": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "CPU Percentages",
+                        "type": "array"
+                      },
+                      "service_cpu_percentage": {
+                        "title": "Service CPU Usage Percentage",
+                        "type": "number"
+                      },
+                      "memory_total": {
+                        "title": "Memory Total",
+                        "type": "integer"
+                      },
+                      "memory_usage_percentage": {
+                        "title": "Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "service_memory_percentage": {
+                        "title": "Service Memory Usage Percentage",
+                        "type": "number"
+                      },
+                      "disk_total": {
+                        "title": "Disk Total",
+                        "type": "integer"
+                      },
+                      "disk_usage_percentage": {
+                        "title": "Disk Usage Percentage",
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "uptime",
+                      "logical_cpus",
+                      "physical_cpus",
+                      "cpu_percentages",
+                      "service_cpu_percentage",
+                      "memory_total",
+                      "memory_usage_percentage",
+                      "service_memory_percentage",
+                      "disk_total",
+                      "disk_usage_percentage"
+                    ],
+                    "title": "IntersectCoreStatus",
+                    "type": "object"
+                  },
+                  "MLRequest": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "session_id": {
+                        "default": "",
+                        "description": "Completed local session ID. Leave blank for a direct scan, Auto Focus or transfer connection.",
+                        "pattern": "^(?:raman_[0-9]{8}_[0-9]{6}_[a-f0-9]{8})?$",
+                        "title": "Session Id",
+                        "type": "string"
+                      }
+                    },
+                    "title": "MLRequest",
+                    "type": "object"
+                  },
+                  "PointPrediction": {
+                    "properties": {
+                      "point": {
+                        "title": "Point",
+                        "type": "integer"
+                      },
+                      "scores": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Scores",
+                        "type": "array"
+                      },
+                      "candidates": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "title": "Candidates",
+                        "type": "array"
+                      },
+                      "reason": {
+                        "title": "Reason",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "point",
+                      "scores",
+                      "candidates",
+                      "reason"
+                    ],
+                    "title": "PointPrediction",
+                    "type": "object"
+                  },
+                  "MLResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "model": {
+                        "title": "Model",
+                        "type": "string"
+                      },
+                      "targets": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "title": "Targets",
+                        "type": "array"
+                      },
+                      "points": {
+                        "items": {
+                          "$ref": "#/components/schemas/PointPrediction"
+                        },
+                        "title": "Points",
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "model",
+                      "targets",
+                      "points"
+                    ],
+                    "title": "MLResult",
+                    "type": "object"
+                  },
+                  "ComparisonResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "point_count": {
+                        "title": "Point Count",
+                        "type": "integer"
+                      },
+                      "rejected": {
+                        "title": "Rejected",
+                        "type": "integer"
+                      },
+                      "report_file": {
+                        "title": "Report File",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "point_count",
+                      "rejected",
+                      "report_file"
+                    ],
+                    "title": "ComparisonResult",
+                    "type": "object"
+                  },
+                  "PreprocessResult": {
+                    "properties": {
+                      "message": {
+                        "title": "Message",
+                        "type": "string"
+                      },
+                      "session_id": {
+                        "title": "Session Id",
+                        "type": "string"
+                      },
+                      "point_count": {
+                        "title": "Point Count",
+                        "type": "integer"
+                      },
+                      "accepted": {
+                        "title": "Accepted",
+                        "type": "integer"
+                      },
+                      "rejected": {
+                        "title": "Rejected",
+                        "type": "integer"
+                      },
+                      "report_folder": {
+                        "title": "Report Folder",
+                        "type": "string"
+                      },
+                      "raw_shift": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Raw Shift",
+                        "type": "array"
+                      },
+                      "raw_counts": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Raw Counts",
+                        "type": "array"
+                      },
+                      "aligned_shift": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Aligned Shift",
+                        "type": "array"
+                      },
+                      "normalized": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "title": "Normalized",
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "message",
+                      "session_id",
+                      "point_count",
+                      "accepted",
+                      "rejected",
+                      "report_folder",
+                      "raw_shift",
+                      "raw_counts",
+                      "aligned_shift",
+                      "normalized"
+                    ],
+                    "title": "PreprocessResult",
+                    "type": "object"
+                  }
+                },
+                "messageTraits": {
+                  "commonHeaders": {
+                    "userspaceHeaders": {
+                      "description": "ALL request/response/command messages must contain this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "campaign_id": {
+                          "description": "ID associated with a campaign",
+                          "title": "Campaign Id",
+                          "type": "string"
+                        },
+                        "request_id": {
+                          "description": "ID associated with a specific request message and response message sequence",
+                          "title": "Request Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "destination": {
+                          "description": "destination of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Destination",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "operation_id": {
+                          "description": "Name of capability and operation we want to call, in the format ${CAPABILITY_NAME}.${FUNCTION_NAME}",
+                          "title": "Operation Id",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "has_error": {
+                          "description": "If this value is True, the payload will contain the error message (a string)",
+                          "title": "Has Error",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "campaign_id",
+                        "request_id",
+                        "source",
+                        "destination",
+                        "created_at",
+                        "sdk_version",
+                        "operation_id"
+                      ],
+                      "title": "UserspaceMessageHeaders",
+                      "type": "object"
+                    },
+                    "eventHeaders": {
+                      "description": "ALL event messages must include this header.\n\nWe do not include the content type of the message in the header, it is handled separately.",
+                      "properties": {
+                        "message_id": {
+                          "description": "Unique message ID",
+                          "title": "Message Id",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "source of the message",
+                          "pattern": "^[a-z0-9][-a-z0-9.]*[-a-z0-9]$",
+                          "title": "Source",
+                          "type": "string"
+                        },
+                        "created_at": {
+                          "description": "the UTC timestamp of message creation",
+                          "title": "Created At",
+                          "type": "string"
+                        },
+                        "sdk_version": {
+                          "description": "SemVer string of SDK's version, used to check for compatibility",
+                          "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                          "title": "Sdk Version",
+                          "type": "string"
+                        },
+                        "data_handler": {
+                          "description": "Code signifying where data is stored.",
+                          "type": "string"
+                        },
+                        "capability_name": {
+                          "description": "The name of the capability which emitted the event originally.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Capability Name",
+                          "type": "string"
+                        },
+                        "event_name": {
+                          "description": "The name of the event that was emitted, namespaced to the capability.",
+                          "pattern": "^[a-zA-Z0-9]\\w*$",
+                          "title": "Event Name",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "message_id",
+                        "source",
+                        "created_at",
+                        "sdk_version",
+                        "capability_name",
+                        "event_name"
+                      ],
+                      "title": "EventMessageHeaders",
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            },
+            "id": 36002,
+            "lifecycle_last_updated": "2026-12-21T18:46:43.464780"
+          },
+          "endpoint_channel": {
+            "publish": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/PreprocessResult"
+                }
+              },
+              "description": "Preview point one before and after processing. Export all spectra and V2 quality checks locally."
+            },
+            "subscribe": {
+              "message": {
+                "schemaFormat": "application/vnd.aai.asyncapi+json;version=2.6.0",
+                "contentType": "application/json",
+                "traits": {
+                  "$ref": "#/components/messageTraits/commonHeaders"
+                },
+                "payload": {
+                  "$ref": "#/components/schemas/MLRequest"
+                }
+              },
+              "description": "Preview point one before and after processing. Export all spectra and V2 quality checks locally."
+            }
+          }
+        },
+        {
+          "id": "79a8bcef-9024-4871-859c-f18fcd46ee8f",
+          "hierarchy": "renderer",
+          "capability": "Renderer",
+          "operation_id": "text-renderer",
+          "task_dependencies": [
+            "3e56ddd1-9218-4b6c-b605-4fc76bb059c3"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 1130,
+            "y": 480
+          },
+          "manual_input_values": {
+            "__visualization_name": "QC and local report | all points",
+            "__visualization_config": {
+              "input_mappings": {
+                "text": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "message"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "6d9e9ccd-94db-4eb7-a1d3-8edf662c77bf",
+          "hierarchy": "visualization",
+          "capability": "Visualization",
+          "operation_id": "plotly-line",
+          "task_dependencies": [
+            "3e56ddd1-9218-4b6c-b605-4fc76bb059c3"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 1130,
+            "y": 20
+          },
+          "manual_input_values": {
+            "__visualization_name": "Raw detector | point 1",
+            "__visualization_config": {
+              "input_mappings": {
+                "x": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "raw_shift"
+                },
+                "y": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "raw_counts"
+                }
+              }
+            }
+          },
+          "visualization_data": {
+            "name": "Raw detector | point 1",
+            "type": "plotly-line",
+            "config": {
+              "input_mappings": {
+                "x": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "raw_shift"
+                },
+                "y": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "raw_counts"
+                }
+              }
+            },
+            "plotlyData": [
+              {
+                "type": "scatter",
+                "mode": "lines",
+                "line": {
+                  "color": "#265cbe",
+                  "width": 1.5
+                },
+                "x": [],
+                "y": []
+              }
+            ],
+            "plotlyLayout": {
+              "margin": {
+                "l": 58,
+                "r": 18,
+                "t": 8,
+                "b": 44
+              },
+              "xaxis": {
+                "title": {
+                  "text": "Raman shift (cm⁻¹)"
+                }
+              },
+              "yaxis": {
+                "title": {
+                  "text": "Counts"
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "9e06c2ea-b1ff-4cab-857e-1ea524ab9716",
+          "hierarchy": "visualization",
+          "capability": "Visualization",
+          "operation_id": "plotly-line",
+          "task_dependencies": [
+            "3e56ddd1-9218-4b6c-b605-4fc76bb059c3"
+          ],
+          "event_name": null,
+          "input": null,
+          "output": null,
+          "task_objectives": null,
+          "ui_position": {
+            "x": 1130,
+            "y": 910
+          },
+          "manual_input_values": {
+            "__visualization_name": "Processed | point 1",
+            "__visualization_config": {
+              "input_mappings": {
+                "x": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "aligned_shift"
+                },
+                "y": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "normalized"
+                }
+              }
+            }
+          },
+          "visualization_data": {
+            "name": "Processed | point 1",
+            "type": "plotly-line",
+            "config": {
+              "input_mappings": {
+                "x": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "aligned_shift"
+                },
+                "y": {
+                  "sourceNodeId": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+                  "sourcePath": "normalized"
+                }
+              }
+            },
+            "plotlyData": [
+              {
+                "type": "scatter",
+                "mode": "lines",
+                "line": {
+                  "color": "#008273",
+                  "width": 1.5
+                },
+                "x": [],
+                "y": []
+              }
+            ],
+            "plotlyLayout": {
+              "margin": {
+                "l": 58,
+                "r": 18,
+                "t": 8,
+                "b": 44
+              },
+              "xaxis": {
+                "title": {
+                  "text": "Raman shift (cm⁻¹)"
+                }
+              },
+              "yaxis": {
+                "title": {
+                  "text": "Min–max (0–1)"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "group_dependencies": [],
+      "objectives": [],
+      "ui_edges": [
+        {
+          "id": "1ea9e07f-8c3c-4a0a-bb86-e8a1bc91fcbd",
+          "source": "ff5f5567-fcd7-409e-a2be-33dfab16aed1",
+          "target": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "data_mapping": [
+              {
+                "source_parameter": "/session_id",
+                "target_parameter": "session_id"
+              }
+            ]
+          }
+        },
+        {
+          "id": "c16f3177-7a7d-460b-807f-ea909a4ea1e6",
+          "source": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+          "target": "79a8bcef-9024-4871-859c-f18fcd46ee8f",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "data_mapping": [
+              {
+                "source_parameter": "message",
+                "target_parameter": "text"
+              }
+            ]
+          }
+        },
+        {
+          "id": "f766c09d-25c4-4de7-8977-16594756d703",
+          "source": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+          "target": "6d9e9ccd-94db-4eb7-a1d3-8edf662c77bf",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "data_mapping": [
+              {
+                "source_parameter": "raw_shift",
+                "target_parameter": "x"
+              },
+              {
+                "source_parameter": "raw_counts",
+                "target_parameter": "y"
+              }
+            ]
+          }
+        },
+        {
+          "id": "9d642e13-7c2c-4edb-b8b5-c5d75c93077e",
+          "source": "3e56ddd1-9218-4b6c-b605-4fc76bb059c3",
+          "target": "9e06c2ea-b1ff-4cab-857e-1ea524ab9716",
+          "sourceHandle": "output-right",
+          "targetHandle": "input-left",
+          "data": {
+            "horizontalDirection": "right",
+            "data_mapping": [
+              {
+                "source_parameter": "aligned_shift",
+                "target_parameter": "x"
+              },
+              {
+                "source_parameter": "normalized",
+                "target_parameter": "y"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "objectives": null,
+  "inputs": [],
+  "outputs": []
+}

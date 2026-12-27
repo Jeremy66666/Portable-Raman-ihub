@@ -7,6 +7,12 @@ You can supply the measurement in either of two ways.
 - **Saved session** — Copy the complete folder name from the local `sessions/` directory into `session_id`.
 - **Connected campaign** — Connect Auto Focus, Line Scan, Grid Scan, or Globus Transfer directly to the model. Leave `session_id` blank to use the session returned by that step.
 
+## Inspect a saved scan
+
+- [07 Raman Model Comparison](../iHub_Raman/NEURAL_V2.md) runs PCA-SVM, CNN and Transformer V2.1 on the same points. Enter the session folder name once in **Saved scan**. The three Text previews report predictions and rejection reasons.
+- [08 Raman Preprocessing and QC](../iHub_Raman/PREPROCESS_08.md) shows raw and normalized spectra and exports detector counts, aligned spectra, quality checks and an interactive report under `preprocessing/`. Supply the original session to each campaign.
+- [Raman ML Analysis](../Raman_Notebook/README.md) runs the four-model comparison below on a synchronized snapshot in Jupyter.
+
 ## Compare four models on one scan
 
 Open [06 Baseline vs V2](../iHub_Raman/portable_Raman_campaigns/06%20Baseline%20vs%20V2.icmp). Enter a completed session's folder name in `baseline_compare`, run the campaign, and open **Text → Preview**. The comparison saves a local CSV in `Machine_Learning/comparisons/` with four rows per measurement point, one per model. Running this template on its own does not start a scan, upload data, or train a model.
@@ -45,7 +51,8 @@ The [V2.1 training script](../iHub_Raman/train_pca_v2.py) and [baseline training
 
 The inference code verifies model file hashes. Paths below are relative to `Machine_Learning/`.
 
-- V2.1 requires `models/pca_svm_v2_1/model.joblib`.
+- V2.1 and the QC report require `models/pca_svm_v2_1/model.joblib`.
+- Campaign 07 also requires `cnn_v2.pt` and `transformer_v2.pt` in `models/neural_v2_1/`. See the [neural training script](../iHub_Raman/train_neural_v2.py) for the offline training procedure.
 - The four-model comparison also requires `pca_svm.joblib`, `deepcnn.pt`, and `ramanformer.pt` in `models/literature_v1/`.
 
 ## Archived models

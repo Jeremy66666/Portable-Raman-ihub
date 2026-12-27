@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import subprocess
 
-from .capabilities import BASELINES, CAPABILITIES, COMPARE
+from .capabilities import BASELINES, CAPABILITIES, COMPARE, NEURAL_V2
 from .transfer import SESSION_ID, _measurement, _regular, TransferError
 
 PYTHON = Path(__file__).resolve().parents[2] / "Machine_Learning/.venv/Scripts/python.exe"
@@ -175,38 +175,52 @@ def compare(root, session_id):
 def predict(model, root, session_id):
     if model not in CAPABILITIES["Machine_Learning"] or model == COMPARE:
         raise ValueError("Unknown Raman model.")
-    v2 = model == "pca_svm_v2"
+    v2 = model == "pca_svm_v2" or model in NEURAL_V2
     frames = read_frames(root, session_id, v2=v2 or model in BASELINES)
-    worker = WORKER.with_name("ml_v2.py") if v2 else WORKER
-    rows = _literature(model, frames) if model in BASELINES else _run_worker(model, frames, worker)
     threshold, count, note = THRESHOLD, len(frames), ""
     if model in BASELINES:
+        rows = _literature(model, frames)
         threshold, count = V2_THRESHOLD, len(frames["points"])
         note = " | literature adaptation | shared V2 QC"
-    if v2:
-        if (not isinstance(rows, dict) or rows.get("version") != "pca_svm_v2.1"
+    elif v2:
+        worker = "ml_neural_v2.py" if model in NEURAL_V2 else "ml_v2.py"
+        rows = _run_worker(model, frames, WORKER.with_name(worker))
+        if (not isinstance(rows, dict) or rows.get("version") != f"{model}.1"
                 or rows.get("threshold") != V2_THRESHOLD):
-            raise ValueError("Incompatible PCA-SVM V2 result.")
+            raise ValueError(f"Incompatible {model} result.")
         threshold, rows = rows["threshold"], rows.get("rows")
         count = len(frames["points"])
         source = "calibrated" if frames["calibrated"] else "factory"
         note = f" | V2.1 experimental | {source} axis {frames['calibration_offset']:+.3f} cm^-1"
+    else:
+        rows = _run_worker(model, frames, WORKER)
     if not isinstance(rows, list) or len(rows) != count:
         raise ValueError("Model result count does not match the session.")
     messages = [f"{model} | {session_id} | candidate threshold {threshold:.2f}{note}"]
     points = []
     for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or "scores" not in row or not isinstance(row.get("reason"), str):
+            raise ValueError("Invalid Raman model row.")
         scores, reason = row["scores"], row["reason"]
         if scores is None and reason:
-            messages.append(f"Point {i}: REJECTED ({reason})")
+            message = f"Point {i}: REJECTED ({reason})"
+            if model in NEURAL_V2 and row.get("raw_scores") is not None:
+                raw = row["raw_scores"]
+                if not _valid(raw):
+                    raise ValueError("Invalid Raman audit scores.")
+                message += " | audit only, raw R6G/MB/Ade " + "/".join(f"{s:.4f}" for s in raw)
+            messages.append(message)
             points.append(dict(point=i, scores=[], candidates=[], reason=reason))
             continue
-        if not _valid(scores):
+        if reason or not _valid(scores):
             raise ValueError("Invalid Raman model scores.")
         pairs = list(zip(TARGETS, scores))
         labels = [name for name, s in pairs if s >= threshold]
         detail = ", ".join(f"{name} {s:.4f}" for name, s in pairs)
         messages.append(f"Point {i}: {' + '.join(labels) or 'UNKNOWN'} | {detail}")
         points.append(dict(point=i, scores=scores, candidates=labels, reason=""))
+    if model in NEURAL_V2:
+        rejected = sum(bool(p["reason"]) for p in points)
+        messages.insert(1, f"Shared V2 QC | {count - rejected}/{count} accepted | {rejected} rejected")
     return dict(model=model, session_id=session_id, targets=list(TARGETS), points=points,
                 message="\n".join(messages))

@@ -161,14 +161,17 @@ class Raman(_Desktop):
         return FocusResult(status="SAVED_LOCAL", session_id=sid, confirmed_z_mm=z,
                            message=f"Focus Z {z:.5f} mm. Saved locally in {sid}.")
 
-    def _scan(self, operation, request, count):
+    def _scan(self, operation, request):
         if request.calibration_id and not request.session_id:
             raise IntersectCapabilityError("Missing Auto Focus for the linked calibration.")
         options = {"calibration_id": request.calibration_id} if request.calibration_id else {}
         row = self._display(operation, request.session_id, request.focus_id, **options)
         manual = not request.session_id
         z = row.get("manual_z_mm" if manual else "confirmed_z_mm")
-        if (row.get("state") != "SAVED_LOCAL" or row.get("point") != count or z is None
+        count = row.get("total")
+        if (row.get("state") != "SAVED_LOCAL" or row.get("scan_type") != operation
+                or type(count) is not int or not 1 <= count <= (100 if operation == "line_scan" else 400)
+                or type(row.get("point")) is not int or row["point"] != count or z is None
                 or not row.get("session_id") or row["session_id"] == request.session_id):
             raise IntersectCapabilityError(f"{operation} incomplete. No upload. {row.get('message','')}")
         sid = row["session_id"]
@@ -180,13 +183,13 @@ class Raman(_Desktop):
 
     @intersect_message()
     def grid_scan(self, request: ScanRequest) -> ScanResult:
-        """Review a 10 by 10 grid at fixed Z. Continuous illumination includes XY moves."""
-        return self._scan("grid_scan", request, 100)
+        """Set X and Y point counts locally at fixed Z. Continuous illumination includes XY moves."""
+        return self._scan("grid_scan", request)
 
     @intersect_message()
     def line_scan(self, request: ScanRequest) -> ScanResult:
-        """Review ten X or Y positions at fixed Z. Continuous illumination includes moves."""
-        return self._scan("line_scan", request, 10)
+        """Set line axis and point count locally at fixed Z. Continuous illumination includes moves."""
+        return self._scan("line_scan", request)
 
 
 class GlobusTransfer(_Desktop):
@@ -249,8 +252,20 @@ class ComparisonResult(Result):
     report_file: str
 
 
+class PreprocessResult(Result):
+    session_id: str
+    point_count: int
+    accepted: int
+    rejected: int
+    report_folder: str
+    raw_shift: list[float]
+    raw_counts: list[float]
+    aligned_shift: list[float]
+    normalized: list[float]
+
+
 class MachineLearning(IntersectBaseCapabilityImplementation):
-    """Score the final spectrum at each measured position without any device access."""
+    """Analyze saved spectra at each measured position without any device access."""
     intersect_sdk_capability_name = "Machine_Learning"
 
     def __init__(self, controller, show_window=None):
@@ -289,6 +304,16 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
         return self._predict("transformer", request)
 
     @intersect_message()
+    def cnn_v2(self, request: MLRequest) -> MLResult:
+        """SE-ResNet1D V2.1 on the saved Raman axis with shared V2 spectral quality checks."""
+        return self._predict("cnn_v2", request)
+
+    @intersect_message()
+    def transformer_v2(self, request: MLRequest) -> MLResult:
+        """ViT-1D V2.1 on the saved Raman axis with shared V2 spectral quality checks."""
+        return self._predict("transformer_v2", request)
+
+    @intersect_message()
     def baseline_pca_svm(self, request: MLRequest) -> MLResult:
         """Literature PCA and RBF-SVM control. No engineered bands or projection features."""
         return self._predict("baseline_pca_svm", request)
@@ -308,6 +333,16 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
         """Compare V2.1 and three literature controls on one session. Save pointwise CSV locally."""
         try:
             return ComparisonResult(**compare(self.sessions, request.session_id))
+        except ValueError as exc:
+            raise IntersectCapabilityError(str(exc)) from None
+
+    @intersect_message()
+    def preprocess_spectra(self, request: MLRequest) -> PreprocessResult:
+        """Preview point one before and after processing. Export all spectra and V2 quality checks locally."""
+        from .preprocess_report import preprocess_spectra
+
+        try:
+            return PreprocessResult(**preprocess_spectra(self.sessions, request.session_id))
         except ValueError as exc:
             raise IntersectCapabilityError(str(exc)) from None
 

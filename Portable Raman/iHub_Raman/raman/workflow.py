@@ -568,7 +568,9 @@ def acquire(folder, plan, simulated, cancel, report, *, hardware=None, checkpoin
                                    f"Stopped during {operation}. No further motion or upload."
                                    + (f" Scan error: {scan_error}" if scan_error else ""))
             else:
-                report(message=f"Stopped during {operation}. No further motion or acquisition.")
+                trigger = light.record.get("stop_trigger") if linked and light is not None else None
+                report(message=f"Stopped during {operation}. " + (f"{trigger} " if trigger else "") +
+                       "No further motion or acquisition.")
         cancelled = cancel.is_set() and (isinstance(exc, InterruptedError) or
             (isinstance(exc, MotionError) and str(exc) in ("Motion cancelled.", "Motor operation canceled.")))
         status = "FOCUS_UNCONFIRMED" if inconclusive else ("STOPPED" if cancelled else "FAILED")
