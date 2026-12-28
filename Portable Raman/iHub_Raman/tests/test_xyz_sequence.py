@@ -67,7 +67,9 @@ class SequentialHomeTests(unittest.TestCase):
         self.dll.CC_Home.side_effect = home
         self.verify_off.side_effect = lambda: events.append("off")
         self.assertIn("X → Y → Z", self.plan.confirmation())
-        self.assertIn("current Z", self.plan.confirmation())
+        notice = self.plan.confirmation().casefold()
+        self.assertIn("full travel beyond manual limits", notice)
+        self.assertIn("verify laser off", notice)
         with patch.object(self.stage, "home", wraps=self.stage.home) as single:
             rows = self.run_group(on_axis=events.append, progress=updates.append)
         self.assertEqual([c.args[0] for c in single.call_args_list], list("XYZ"))
@@ -232,16 +234,21 @@ class SequentialHomeTests(unittest.TestCase):
         def drift(axis):
             if axis == "Y":
                 self.counts[X] += 6
-        with self.assertRaisesRegex(motion.MotionError, "Check X position"):
+        with self.assertRaisesRegex(motion.MotionError, "Home XYZ blocked on X") as caught:
             self.run_group(on_axis=drift)
+        self.assertIn("Expected 0 counts", str(caught.exception))
+        self.assertIn("Read 6 counts", str(caught.exception))
         self.dll.CC_Home.assert_called_once_with(X)
 
     def test_pending_axis_may_not_move_between_command_reviews(self):
         def drift(axis):
             if axis == "Y":
                 self.counts[Z] -= 6
-        with self.assertRaisesRegex(motion.MotionError, "Check Z position"):
+        expected = self.counts[Z]
+        with self.assertRaisesRegex(motion.MotionError, "Home XYZ blocked on Z") as caught:
             self.run_group(on_axis=drift)
+        self.assertIn(f"Expected {expected} counts", str(caught.exception))
+        self.assertIn(f"Read {expected - 6} counts", str(caught.exception))
         self.dll.CC_Home.assert_called_once_with(X)
 
     def test_late_stop_from_finished_axis_aborts_sequence(self):

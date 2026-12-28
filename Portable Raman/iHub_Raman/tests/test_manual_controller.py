@@ -38,7 +38,9 @@ class ManualPreviewTests(unittest.TestCase):
             self.assertIsNone(command.target_mm)
             self.assertIsNone(command.limits)
             self.assertIn(SERIALS[axis], command.confirmation())
-            self.assertIn("full travel", command.confirmation())
+            notice = command.confirmation().casefold()
+            self.assertIn("full travel beyond manual limits", notice)
+            self.assertIn("verify laser off", notice)
         with self.assertRaises(ValueError):
             ManualCommand("Y", "home", 0, 1, (0, 2)).validate(self.rows)
 

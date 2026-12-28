@@ -4,7 +4,6 @@ from pathlib import Path
 import tempfile
 import time
 import tkinter as tk
-from tkinter import ttk
 import unittest
 from unittest.mock import Mock, patch
 
@@ -37,13 +36,6 @@ def prepare(ctl):
     ctl.usb = dict(usb_ok=True, axes=feedback(), sensor=info())
     ctl.last_probe = time.monotonic()
     return ctl.usb["axes"]
-
-
-def elements(parent, cls):
-    for element in parent.winfo_children():
-        if isinstance(element, cls):
-            yield element
-        yield from elements(element, cls)
 
 
 class WheelTests(unittest.TestCase):
@@ -91,11 +83,13 @@ class WheelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch("raman.wheel.time.monotonic") as clock:
             folder = Path(temp)
             frames = LiveFrames(folder, Power.MIDDLE, None, dict.fromkeys("XYZ", 0), Mock(), notify,
-                                wheel=wheel, integration_ms=350, start_monitor=True)
+                                wheel=wheel, integration_ms=350)
             try:
                 clock.return_value = 1.
                 frames.observe(rows, fixed=True)
                 self.assertFalse(frames.single())
+                self.assertIsNone(frames.request())
+                self.assertTrue(frames.toggle())
                 self.assertEqual(frames.request(), "monitor")
                 frames.receive("monitor", [1]*2048, info())
                 rows["X"].update(counts=44000, moving=True)
@@ -141,25 +135,33 @@ class ControlTests(unittest.TestCase):
         self.sensor.configure_integration.side_effect = lambda ms: self.sensor.info.update(
             exposure_us=ms*1000, cycle_us=(ms+100)*1000)
 
-    def start(self, direct=True):
+    def start(self, foreground=True):
         ctl = self.ctl
         wheel = WheelReview.review(self.rows, monitor_bounds(self.rows))
         review = ctl.reference_ready(Power.LOW)
         ctl.last_ui_tick = time.monotonic()
-        ctl.laser_on(review, wheel=wheel, integration_ms=470, start_monitor=direct)
+        ctl.laser_on(review, wheel=wheel, integration_ms=470, foreground=lambda: foreground)
         ctl.thread.join(3)
         self.assertFalse(ctl.thread.is_alive())
+        self.assertFalse(ctl.active)
+        self.assertIsNone(ctl.live)
         self.assertTrue(all(c[0]=="status" for c in self.stage.method_calls))
 
-    def test_direct_monitor_at_current_xyz_and_end_off(self):
+    def test_monitor_uses_reviewed_xyz_until_explicit_off(self):
         ctl = self.ctl
         def run(power, guard, enabled, frames):
             guard()
             enabled()
             guard()
+            self.assertIsNone(frames.request())
+            ctl.detector_request(single=False)
             self.assertEqual(frames.request(), "monitor")
             frames.receive("monitor", [4]*2048, self.sensor.info)
             ctl.detector_request(single=False)
+            self.assertIsNone(frames.request())
+            self.assertFalse(ctl.cancel.is_set())
+            self.assertEqual(ctl.state["state"], "LASER_ENABLED")
+            ctl.laser_off()
             self.assertTrue(ctl.cancel.is_set())
         self.sensor.manual_laser.side_effect = run
         self.start()
@@ -170,8 +172,10 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(ctl.frame["instrument_at_open"]["exposure_us"], 470000)
         result, = ctl.manual_marker.parent.glob("*/readback.json")
         record = json.loads(result.read_text())
-        self.assertTrue(record["monitor_session"])
-        self.assertEqual(record["stop_trigger"]["detail"], "End Monitor")
+        self.assertFalse(record["monitor_session"])
+        self.assertEqual(record["detector_frames"], 1)
+        self.assertTrue(record["laser_off_readback"])
+        self.assertEqual(record["stop_trigger"]["detail"], "Laser OFF button")
         self.assertFalse(record["motor_commands"])
 
     def test_existing_laser_on_preview_remains_a_toggle(self):
@@ -187,8 +191,15 @@ class ControlTests(unittest.TestCase):
             ctl.laser_off()
             self.assertTrue(ctl.cancel.is_set())
         self.sensor.manual_laser.side_effect = run
-        self.start(False)
+        self.start()
         self.assertEqual(ctl.state["state"], "LASER_DISABLED", ctl.state["message"])
+
+    def test_loss_of_foreground_before_enable_cancels_start(self):
+        self.start(foreground=False)
+        self.sensor.manual_laser.assert_not_called()
+        self.assertTrue(self.ctl.cancel.is_set())
+        self.assertEqual(self.ctl.state["state"], "STOPPED")
+        self.assertFalse(self.ctl.manual_marker.exists())
 
     def test_limit_on_fresh_recheck_blocks_enable(self):
         self.stage.status.return_value = dict(self.rows, Y=dict(self.rows["Y"], status_bits=1))
@@ -215,6 +226,7 @@ class ControlTests(unittest.TestCase):
         self.assertTrue(self.ctl.manual_marker.exists())
         self.assertTrue(self.ctl.laser_fault)
         self.assertEqual(self.ctl.state["state"], "LASER_FAULT")
+        self.assertIn("limits", self.ctl.state["message"])
 
 
 class PanelTests(unittest.TestCase):
@@ -232,11 +244,12 @@ class PanelTests(unittest.TestCase):
         self.preflight.return_value.is_alive.return_value = False
         self.ctl.thread = self.preflight.return_value
         self.start = self.enterContext(patch.object(self.ctl, "laser_on"))
-        self.enterContext(patch.object(self.root, "after"))
+        self.after = self.enterContext(patch.object(self.root, "after"))
         self.enterContext(patch.object(self.root, "state", return_value="normal"))
         self.enterContext(patch.object(self.root, "grab_current", return_value=None))
         self.warning = self.enterContext(patch("station.messagebox.showwarning"))
         self.app = Station(self.root, self.ctl)
+        self.app.foreground = Mock(return_value=True)
         self.show = self.enterContext(patch.object(self.app, "show"))
         self.addCleanup(self.clear)
 
@@ -244,81 +257,125 @@ class PanelTests(unittest.TestCase):
         for w in self.root.winfo_children():
             w.destroy()
 
-    def review(self):
+    def arm(self):
         app = self.app
         app.integration.set("0350")
         app.power.set("Medium")
+        self.assertTrue(app.monitor_btn.instate(["disabled"]))
         app.monitor_btn.invoke()
+        self.preflight.assert_not_called()
+        self.after.reset_mock()
+        app.arm_laser_btn.invoke()
         self.preflight.assert_called_once()
-        app.finish_manual_check()
+        self.assertIs(app.pending_review, self.preflight.return_value)
+        self.assertTrue(app.ld_btn.instate(["disabled"]))
+        self.start.assert_not_called()
+        # Only the scheduled completion of this read-only check can arm the button.
+        self.after.assert_called_once()
+        return self.after.call_args.args[1]
+
+    def review(self):
+        finish = self.arm()
+        finish()
+        self.app.tick()
         self.warning.assert_not_called()
         self.start.assert_not_called()
         self.show.assert_not_called()
-        win = app.review_panel
-        self.assertIsNotNone(win)
-        self.assertIs(win.master, app.main.master)
-        choices = list(elements(win, ttk.Entry))
-        self.assertEqual([e.get() for e in choices], ["0", "25"]*3)
-        approved, = elements(win, ttk.Checkbutton)
-        confirm, = [b for b in elements(win, ttk.Button) if b.cget("text").startswith("Laser ON + Monitor")]
-        return approved, confirm, choices
+        self.assertIsNotNone(self.app.laser_ready)
+        self.assertTrue(self.app.ld_btn.instate(["!disabled"]))
+        self.assertTrue(self.app.monitor_btn.instate(["disabled"]))
 
-    def test_monitor_uses_current_position_power_timing_and_review(self):
+    def test_one_shot_approval_uses_reviewed_position_power_and_timing(self):
         self.assertEqual(self.app.integration.get(), "100")
         self.assertEqual(tuple(self.app.power["values"]), ("Low", "Medium", "High"))
-        approved, confirm, choices = self.review()
-        confirm.invoke()
-        self.start.assert_not_called()
-        approved.invoke()
-        choices[0].insert("end", ".1")
-        confirm.invoke()
-        self.start.assert_not_called()
-        approved.invoke()
-        confirm.invoke()
+        self.app.wheel_limits = dict(monitor_bounds(self.rows), X=(.1, 25))
+        self.review()
+        self.app.ld_btn.invoke()
+        self.assertIsNone(self.app.laser_ready)
+        self.assertTrue(self.app.ld_btn.instate(["disabled"]))
+        self.app.ld_btn.invoke()
         self.start.assert_called_once()
         args, kwargs = self.start.call_args
+        self.assertEqual(args[0][1], {a: row["counts"] for a, row in self.rows.items()})
         self.assertEqual(args[0][2], Power.MIDDLE)
         self.assertEqual(kwargs["wheel"].bounds()["X"], (.1, 25))
         self.assertEqual(kwargs["integration_ms"], 350)
-        self.assertTrue(kwargs["start_monitor"])
+        self.assertIs(kwargs["foreground"], self.app.foreground)
 
-    def test_invalid_timing_never_probes(self):
-        self.app.integration.set("10001")
-        self.app.monitor_btn.invoke()
-        self.warning.assert_not_called()
-        self.assertIn("[ERROR]", self.app.raman.box.get("1.0", "end"))
+    def test_preview_and_single_available_only_during_enabled_session(self):
+        self.ctl.active = True
+        frames = self.ctl.live = Mock()
+        frames.status.return_value = (False, False)
+        frames.stable.return_value = True
+        for state in ("LASER_STARTING", "LASER_ENABLED", "LASER_STOPPING", "LASER_DISABLED"):
+            self.ctl.report(state=state)
+            self.app.tick()
+            for button in (self.app.monitor_btn, self.app.single_btn):
+                self.assertEqual(button.instate(["!disabled"]), state == "LASER_ENABLED")
+                button.invoke()
+        frames.toggle.assert_called_once_with()
+        frames.single.assert_called_once_with()
         self.preflight.assert_not_called()
         self.start.assert_not_called()
 
-    def test_stop_dismisses_inline_review_without_enabling(self):
-        approved, confirm, choices = self.review()
-        self.assertTrue(confirm.instate(["disabled"]))
-        self.assertFalse(choices[0].master.winfo_manager())
-        approved.invoke()
+    def test_changed_wheel_limits_revoke_approval(self):
+        self.review()
+        self.app.wheel_limits = dict(monitor_bounds(self.rows), X=(.1, 25))
+        self.app.ld_btn.invoke()
+        self.assertIsNone(self.app.laser_ready)
+        self.start.assert_not_called()
+
+    def test_invalid_timing_never_probes(self):
+        self.app.integration.set("10001")
+        self.app.arm_laser_btn.invoke()
+        self.warning.assert_not_called()
+        self.assertIn("Cannot prepare", self.app.laser.box.get("1.0", "end"))
+        self.preflight.assert_not_called()
+        self.start.assert_not_called()
+
+    def test_stop_revokes_approval_without_enabling(self):
+        self.review()
         self.app.stop_btn.invoke()
-        self.assertIsNone(self.app.review_panel)
-        self.assertEqual(self.app.power.get(), "Low")
+        self.assertIsNone(self.app.laser_ready)
+        self.assertTrue(self.app.ld_btn.instate(["disabled"]))
+        self.start.assert_not_called()
+
+    def test_off_during_preflight_ignores_late_completion(self):
+        finish = self.arm()
+        self.app.off_btn.invoke()
+        finish()
+        self.app.tick()
+        self.assertIsNone(self.app.laser_ready)
+        self.assertIsNone(self.app.pending_review)
+        self.assertTrue(self.app.ld_btn.instate(["disabled"]))
+        self.start.assert_not_called()
+
+    def test_foreground_loss_revokes_approval(self):
+        self.review()
+        self.app.foreground.return_value = False
+        self.app.tick()
+        self.assertIsNone(self.app.laser_ready)
+        self.assertTrue(self.app.ld_btn.instate(["disabled"]))
         self.start.assert_not_called()
 
     def test_changed_timing_cancels_review(self):
-        approved, confirm, _ = self.review()
-        approved.invoke()
+        self.review()
         self.app.integration.set("490")
-        confirm.invoke()
+        self.app.ld_btn.invoke()
         self.start.assert_not_called()
-        self.assertEqual(self.app.power.get(), "Low")
+        self.assertIsNone(self.app.laser_ready)
 
     def test_review_timeout_never_enables(self):
-        approved, confirm, _ = self.review()
-        approved.invoke()
-        with patch("station.time.monotonic", return_value=time.monotonic()+65):
-            confirm.invoke()
+        self.review()
+        with patch("station.time.monotonic", return_value=self.app.laser_deadline):
+            self.app.ld_btn.invoke()
+        self.assertIsNone(self.app.laser_ready)
         self.start.assert_not_called()
 
     def test_hardware_limit_disables_monitor_and_laser_on(self):
         self.rows["Y"]["status_bits"] |= 1
         self.app.tick()
-        for btn in (self.app.monitor_btn, self.app.ld_btn):
+        for btn in (self.app.arm_laser_btn, self.app.monitor_btn, self.app.ld_btn):
             self.assertTrue(btn.instate(["disabled"]))
         self.preflight.assert_not_called()
         self.start.assert_not_called()

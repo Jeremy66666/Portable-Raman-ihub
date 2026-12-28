@@ -3,8 +3,9 @@ from pathlib import Path
 import tempfile
 import time
 import tkinter as tk
+from tkinter import ttk
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from station import Station
 from raman.controller import Controller
@@ -30,8 +31,14 @@ class PanelTests(unittest.TestCase):
 
     def setUp(self):
         self.submit = self.enterContext(patch.object(self.ctl, "manual"))
-        self.popup = self.enterContext(patch("station.messagebox.askokcancel", return_value=True))
+        self.popup = self.enterContext(patch("station.messagebox.askokcancel", return_value=False))
         self.error = self.enterContext(patch("station.messagebox.showwarning"))
+        self.addCleanup(self.popup.assert_not_called)
+        self.addCleanup(self.app.clear_review)
+        self.enterContext(patch.object(self.root, "state", return_value="normal"))
+        self.enterContext(patch.object(self.root, "focus_displayof", return_value=self.root))
+        self.enterContext(patch.object(self.ctl, "thread", None, create=True))
+        self.ctl.report(state="IDLE")
         self.rows = feedback()
         for row in self.rows.values():
             row.update(age_ms=10, status_bits=0x90300100, travel_mode=1, issues=[],
@@ -40,6 +47,46 @@ class PanelTests(unittest.TestCase):
         self.ctl.usb = dict(usb_ok=True, axes=self.rows)
         self.ctl.last_probe = time.monotonic()
         self.panel.refresh(self.rows, True, False, "IDLE", None)
+
+    def preflight(self, button, *, rows=None, laser_enabled=False, usb_ok=True):
+        """Poll one offline USB check. Only the real check callback gets to run."""
+        count = self.submit.call_count
+        self.assertIsNone(self.app.review_panel)
+        self.root.after.reset_mock()
+        worker = self.ctl.thread = Mock()
+        worker.is_alive.return_value = True
+        info = dict(axes=self.rows if rows is None else rows, usb_ok=usb_ok, errors=[],
+                    sensor=dict(laser_enabled=laser_enabled))
+        with patch.object(self.ctl, "check", wraps=self.ctl.check) as check, \
+                patch.object(self.ctl, "_queue") as queue:
+            button.invoke()
+            check.assert_called_once_with(automatic=True)
+            queue.assert_called_once()
+            state, _, inspect_usb = queue.call_args.args
+            self.assertEqual(state, "CHECKING")
+        self.assertIs(self.app.pending_review, worker)
+        delay, poll = self.root.after.call_args.args
+        self.assertEqual(delay, 100)
+        poll()
+        self.assertIsNone(self.app.review_panel)
+        self.assertEqual(self.submit.call_count, count)
+        with patch("raman.controller.inspect", return_value=info) as inspect:
+            inspect_usb()
+            inspect.assert_called_once_with()
+        worker.is_alive.return_value = False
+        self.root.after.call_args.args[1]()
+        self.assertIsNone(self.app.pending_review)
+        self.assertEqual(self.submit.call_count, count)
+
+    def review(self, button):
+        with patch.object(ttk.Button, "focus_set", autospec=True) as focus:
+            self.preflight(button)
+        panel = self.app.review_panel
+        self.assertIsNotNone(panel)
+        cancel, = [w for w in panel.winfo_children() if w["text"] == "Cancel"]
+        confirm, = [w for w in panel.winfo_children() if isinstance(w, ttk.Button) and w != cancel]
+        focus.assert_called_once_with(cancel)
+        return confirm, cancel
 
     def test_home_shortcuts_are_first_and_manual_inputs_start_hidden(self):
         self.assertEqual(self.panel.winfo_manager(), "")
@@ -77,7 +124,8 @@ class PanelTests(unittest.TestCase):
         self.panel.refresh(rows, True, False, "IDLE", None)
         self.assertTrue(all(self.panel.positions[a][0]["text"] == "Homed" for a in "XYZ"))
         self.panel.refresh(rows, False, False, "IDLE", None)
-        self.assertEqual(self.panel.positions["Z"][0]["text"], "Check USB")
+        self.assertEqual(self.panel.positions["Z"][0]["text"], "Awaiting check")
+        self.assertEqual(self.panel.positions["Z"][2]["text"], "—")
 
     def test_homed_at_switch_blocks_motion_and_light(self):
         app = self.app
@@ -89,7 +137,7 @@ class PanelTests(unittest.TestCase):
                 app.tick()
                 self.assertEqual(self.panel.positions["X"][0]["text"], "Limit active")
                 self.assertTrue(all(b.instate(["disabled"]) for b in self.panel.buttons.values()))
-                for button in (app.scan_btn, app.line_btn, app.ld_btn, app.monitor_btn,
+                for button in (app.scan_btn, app.line_btn, app.arm_laser_btn, app.ld_btn, app.monitor_btn,
                                self.panel.all_home):
                     self.assertTrue(button.instate(["disabled"]))
                 self.assertFalse(app.stop_btn.instate(["disabled"]))
@@ -97,10 +145,11 @@ class PanelTests(unittest.TestCase):
                 self.assertIn("Hardware limit", self.panel.hint["text"])
                 usb["axes"] = self.rows
                 app.tick()
-                self.assertFalse(app.ld_btn.instate(["disabled"]))
+                self.assertFalse(app.arm_laser_btn.instate(["disabled"]))
+                self.assertTrue(app.ld_btn.instate(["disabled"]))
         self.submit.assert_not_called()
 
-    def test_scan_lockout_on_controller_software_limit_or_stale_feedback(self):
+    def test_scan_lockout_on_controller_software_limit(self):
         app = self.app
         rows = {a: dict(row, homed=True, status_bits=0x90300504,
                         controller_configuration=dict(CONFIG, soft_mode=2)) for a,row in self.rows.items()}
@@ -108,17 +157,43 @@ class PanelTests(unittest.TestCase):
                 patch.object(app, "last_usb", usb), patch.object(app.root, "after"):
             app.tick()
             self.assertTrue(all(self.panel.positions[a][0]["text"] == "Check limits" for a in "XYZ"))
-            for button in (app.scan_btn, app.line_btn, app.ld_btn, app.monitor_btn,
+            for button in (app.scan_btn, app.line_btn, app.arm_laser_btn, app.ld_btn, app.monitor_btn,
                            self.panel.all_home, self.panel.buttons["Z","move"]):
                 self.assertTrue(button.instate(["disabled"]))
             usb["axes"] = self.rows
-            with patch.object(self.ctl, "last_probe", 0):
-                app.tick()
-                for button in (app.scan_btn, app.line_btn, app.ld_btn, app.monitor_btn,
-                               self.panel.all_home):
-                    self.assertTrue(button.instate(["disabled"]))
             app.tick()
             self.assertFalse(app.scan_btn.instate(["disabled"]))
+
+    def test_stale_feedback_can_request_a_check_but_cannot_start_a_scan_or_home(self):
+        self.ctl.last_probe = 0
+        self.app.tick()
+        for button in (self.app.arm_laser_btn, self.app.ld_btn, self.app.monitor_btn):
+            self.assertTrue(button.instate(["disabled"]))
+        with patch("station.linked_dialog") as dialog, patch.object(self.ctl, "approve") as approve:
+            for button in (self.app.scan_btn, self.app.line_btn, self.panel.all_home):
+                with self.subTest(action=button["text"]):
+                    self.ctl.last_probe = 0
+                    self.assertFalse(button.instate(["disabled"]))
+                    self.preflight(button, usb_ok=False)
+                    self.assertEqual(self.ctl.snapshot()["state"], "USB_ERROR")
+                    self.assertIsNone(self.app.review_panel)
+                    dialog.assert_not_called()
+                    approve.assert_not_called()
+        self.submit.assert_not_called()
+
+    def test_unsafe_fresh_check_blocks_review_even_after_good_cached_readings(self):
+        for reason, changes in (("switch", dict(status_bits=0x90300505)),
+                                ("software", dict(status_bits=0x90300504,
+                                                  controller_configuration=dict(CONFIG, soft_mode=2))),
+                                ("moving", dict(moving=True)), ("laser", {})):
+            with self.subTest(reason=reason):
+                self.ctl.usb = dict(usb_ok=True, axes=self.rows)
+                rows = dict(self.rows, X=dict(self.rows["X"], **changes))
+                self.preflight(self.panel.all_home, rows=rows, laser_enabled=reason == "laser")
+                if reason in ("switch", "software"):
+                    self.assertEqual(self.ctl.snapshot()["state"], "LIMIT_ACTIVE")
+                self.assertIsNone(self.app.review_panel)
+        self.submit.assert_not_called()
 
     def test_only_advisory_flags_do_not_hide_a_real_hardware_stop(self):
         rows = {a: dict(row, homed=True, status_bits=0x90300504) for a, row in self.rows.items()}
@@ -135,37 +210,53 @@ class PanelTests(unittest.TestCase):
         self.submit.assert_not_called()
 
     def test_home_xyz_needs_one_confirmation_and_only_submits_the_group(self):
-        self.popup.return_value = False
-        self.panel.all_home.invoke()
-        self.assertEqual(self.popup.call_args.kwargs["default"], "cancel")
-        self.assertIn("X → Y → Z", self.popup.call_args.args[1])
+        confirm, cancel = self.review(self.panel.all_home)
+        self.assertIn("Home XYZ", confirm["text"])
+        detail, = [w["text"] for w in self.app.review_panel.winfo_children()
+                   if isinstance(w, ttk.Label)]
+        self.assertIn("X → Y → Z", detail)
+        cancel.invoke()
+        self.assertIsNone(self.app.review_panel)
         self.submit.assert_not_called()
-        self.popup.return_value = True
-        self.panel.all_home.invoke()
-        self.assertEqual(self.popup.call_count, 2)
+        confirm, _ = self.review(self.panel.all_home)
+        confirm.invoke()
+        self.assertIsNone(self.app.review_panel)
         self.submit.assert_called_once()
         command = self.submit.call_args.args[0]
         self.assertEqual((command.axis, command.action), ("XYZ", "home"))
         command.validate(self.rows)
         self.error.assert_not_called()
 
+    def test_expired_or_changed_review_never_moves(self):
+        self.review(self.panel.all_home)
+        delay, expire = self.root.after.call_args.args
+        self.assertEqual(delay, 60000)
+        expire()
+        self.assertIsNone(self.app.review_panel)
+        confirm, _ = self.review(self.panel.all_home)
+        self.ctl.usb = self.ctl.usb.copy()
+        confirm.invoke()
+        self.assertIsNone(self.app.review_panel)
+        self.submit.assert_not_called()
+
     def test_separate_home_actions_and_default_cancel(self):
-        for axis in "XYZ":
+        for count, axis in enumerate("XYZ", 1):
             b = self.panel.buttons[axis, "home"]
             self.assertEqual(b["text"], "Home " + axis)
-            b.invoke()
+            confirm, _ = self.review(b)
+            self.assertIn("Home " + axis, confirm["text"])
+            confirm.invoke()
+            self.assertEqual(self.submit.call_count, count)
             self.assertEqual(self.submit.call_args.args[0].axis, axis)
             self.assertEqual(self.submit.call_args.args[0].action, "home")
-            self.assertEqual(self.popup.call_args.kwargs["default"], "cancel")
             for action in ("+", "-", "move"):
                 self.assertTrue(self.panel.buttons[axis, action].instate(["disabled"]))
-        self.popup.return_value = False
-        self.panel.buttons["Z", "home"].invoke()
+        _, cancel = self.review(self.panel.buttons["Z", "home"])
+        cancel.invoke()
         self.assertEqual(self.submit.call_count, 3)
         self.error.assert_not_called()
 
     def test_zero_search_review_and_cancel_never_start_a_run(self):
-        from tkinter import ttk
         def children(w):
             for child in w.winfo_children():
                 yield child
@@ -224,20 +315,23 @@ class PanelTests(unittest.TestCase):
             self.panel.sync_limits()
             self.panel.fields[a, "target"][0].set("1.25")
             for key, target in (("-", start - .01), ("+", start + .01), ("move", 1.25)):
-                self.panel.buttons[a, key].invoke()
+                confirm, _ = self.review(self.panel.buttons[a, key])
+                self.assertIn(f"Move {a} to {target:.5f} mm", confirm["text"])
+                confirm.invoke()
                 cmd = self.submit.call_args.args[0]
                 self.assertEqual((cmd.axis, cmd.target_mm, cmd.limits), (a, target, (.5, 2)))
                 self.assertEqual(cmd.expected_counts, 34555)
         self.assertEqual(self.submit.call_count, 9)
         self.error.assert_not_called()
 
-    def test_stale_readings_and_busy_lock_out_buttons(self):
-        for fresh, busy, state, axis in [(False, False, "IDLE", None), (True, True, "ARMED", None),
-                                         (False, True, "HOMING", "Z"), (True, True, "SCANNING", None)]:
-            self.panel.refresh(self.rows, fresh, busy, state, axis)
-            self.assertTrue(all(b.instate(["disabled"]) for b in self.panel.buttons.values()))
-            self.assertTrue(self.panel.all_home.instate(["disabled"]))
-            self.assertFalse(self.app.stop_btn.instate(["disabled"]))
+    def test_busy_locks_out_commands_even_when_feedback_is_stale(self):
+        for fresh, state, axis in [(True, "ARMED", None), (False, "HOMING", "Z"),
+                                   (True, "SCANNING", None)]:
+            with self.subTest(state=state):
+                self.panel.refresh(self.rows, fresh, True, state, axis)
+                self.assertTrue(all(b.instate(["disabled"]) for b in self.panel.buttons.values()))
+                self.assertTrue(self.panel.all_home.instate(["disabled"]))
+                self.assertFalse(self.app.stop_btn.instate(["disabled"]))
         self.submit.assert_not_called()
 
     def test_chart_labels_existing_and_exported_simulation(self):

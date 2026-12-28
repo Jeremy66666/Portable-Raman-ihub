@@ -2,8 +2,6 @@
 from pathlib import Path
 import tempfile
 import time
-import tkinter as tk
-from tkinter import ttk
 import unittest
 from unittest.mock import Mock, patch
 
@@ -82,39 +80,63 @@ class ReferenceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "serial number"):
             self.ctl.reference_ready()
 
-    def test_unhomed_manual_review_keeps_laser_off(self):
-        app = Mock(ctl=self.ctl)
-        with patch("station.messagebox.showinfo") as notice:
-            Station.review_laser_on(app, Power.MIDDLE, 321, start_monitor=True)
-        notice.assert_not_called()
-        self.assertIn("Not homed", app.laser.append.call_args.args[0])
-        app.dialog.assert_not_called()
-        app.start_manual.assert_not_called()
-        app.power.set.assert_called_once_with(Power.LOW.label)
+    def manual_review(self):
+        """Use the completed USB snapshot and the real approval logic, without Tk or USB."""
+        worker = self.enterContext(patch.object(self.ctl, "thread", create=True))
+        worker.is_alive.return_value = False
+        app = Station.__new__(Station)
+        app.ctl = self.ctl
+        app.power, app.integration = Mock(), Mock()
+        app.power.get.return_value = Power.MIDDLE.label
+        app.integration.get.return_value = "321"
+        app.laser, app.ld_btn = Mock(), Mock()
+        app.pending_review = app.review_panel = app.wheel_limits = None
+        app.laser_ready = None
+        app.laser_deadline = time.monotonic() + 30
+        app.local_window = Mock(return_value=True)
+        app.start_manual = Mock()
+        return app
 
-    def test_cancel_is_default(self):
+    def test_unhomed_manual_review_keeps_laser_off(self):
+        app = self.manual_review()
+        app.review_laser_on(Power.MIDDLE, 321)
+        self.assertIn("Not homed", app.laser.append.call_args.args[0])
+        self.assertIsNone(app.laser_deadline)
+        self.assertIsNone(app.laser_ready)
+        app.ld_btn.state.assert_called_with(["disabled"])
+        app.laser_on()
+        app.start_manual.assert_not_called()
+
+    def prepare_approval(self):
+        lo, hi = motion.UNSET_STAGE_LIMITS
         for row in self.axes.values():
             row.update(homed=True, mm=row["counts"] / motion.COUNTS_PER_MM,
-                       status_bits=0x90300500, controller_limits_set=False)
-        root = tk.Tk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
-        app = Mock(ctl=self.ctl, root=root, main=ttk.Frame(root), manual_review=None)
-        app.main.pack()
-        app.clear_review.side_effect = lambda: Station.clear_review(app)
-        app.power.get.return_value = Power.MIDDLE.label
-        with patch.object(ttk.Button, "focus_set", autospec=True) as focus:
-            Station.review_laser_on(app, Power.MIDDLE, 321, start_monitor=False)
-        app.show.assert_not_called()
-        win = app.review_panel
-        self.assertIs(win.master, root)
-        focus.assert_called_once()
-        cancel = focus.call_args.args[0]
-        self.assertEqual(cancel["text"], "Cancel")
-        self.assertTrue(any(Power.MIDDLE.label in child["text"] and "321 ms" in child["text"]
-                            for child in win.winfo_children()[0].winfo_children()
-                            if isinstance(child, ttk.Label)))
-        cancel.invoke()
-        self.assertFalse(win.winfo_exists())
+                       status_bits=0x90300500, controller_limits_set=False,
+                       controller_configuration=motion.Z_HOME_PROFILE.copy(),
+                       stage_min_counts=lo, stage_max_counts=hi, travel_mode=1, issues=[])
+        app = self.manual_review()
+        app.review_laser_on(Power.MIDDLE, 321)
+        self.assertIsNotNone(app.laser_ready)
+        self.assertIs(app.laser_ready.usb, self.ctl.usb)
+        self.assertEqual(app.laser_ready.ms, 321)
+        self.assertIs(app.laser_ready.reviewed[2], Power.MIDDLE)
         app.start_manual.assert_not_called()
-        app.power.set.assert_called_once_with(Power.LOW.label)
+        return app
+
+    def test_off_cancels_approval_before_explicit_on(self):
+        app = self.prepare_approval()
+        app.end_manual()
+        self.assertIsNone(app.laser_ready)
+        self.assertIsNone(app.laser_deadline)
+        app.ld_btn.state.assert_called_with(["disabled"])
+        app.laser_on()
+        app.start_manual.assert_not_called()
+
+    def test_new_usb_snapshot_invalidates_manual_approval(self):
+        app = self.prepare_approval()
+        self.ctl.usb = self.ctl.usb.copy()
+        with self.assertRaisesRegex(RuntimeError, "Approval expired"):
+            app.laser_on()
+        self.assertIsNone(app.laser_ready)
+        app.laser_on()
+        app.start_manual.assert_not_called()
