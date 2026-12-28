@@ -62,7 +62,7 @@ def fit_blank(obs, labels, groups):
                 folds=folds, tail=TAIL, limit=limit, broad_min=MIN_BROAD_SNR)
 
 
-def screen(x, obs, pack, predictions, errors):
+def screen(x, obs, pack, predictions, errors, *, report_individual=False):
     """No true labels, file names, scan IDs or other points enter the decision."""
     gate = pack["water_qc"]
     if (pack["version"] != VERSION or tuple(pack["labels"]) != LABELS
@@ -75,16 +75,15 @@ def screen(x, obs, pack, predictions, errors):
     z = abs((obs[:, :len(FEATURES)] - np.asarray(gate["center"])) / np.asarray(gate["scale"]))
     coeff = ml_v2.unit_shapes(x) @ pack["references"].T
     old_reasons = ml_v2.quality(x, errors, pack)
-    audit = []
-    for i, labels in enumerate(votes):
-        label = int(labels[0])
-        unanimous = bool(np.all(labels == label))
+
+    def assess(i, label):
+        # None means the three votes disagree. Only the joint decision requires consensus.
         flags = []
         if (not np.isfinite(obs[i]).all() or not np.isfinite(z[i]).all()
                 or not np.isfinite(coeff[i]).all() or not np.isfinite(errors[i])
                 or obs[i, 5] <= 1.e-9 or obs[i, 0] <= 1.e-9):
             flags.append("invalid signal statistics")
-        if not unanimous:
+        if label is None:
             flags.append("model disagreement")
         elif label == BLANK:
             if obs[i, 4] < gate["broad_min"]:
@@ -96,11 +95,20 @@ def screen(x, obs, pack, predictions, errors):
                 flags.append("low dye similarity")
             if errors[i] > pack["recon_limit"]:
                 flags.append("high PCA reconstruction error")
-        row = dict(screening=" | ".join(flags) or "PASS",
+        return " | ".join(flags) or "PASS"
+
+    audit = []
+    for i, labels in enumerate(votes):
+        label = int(labels[0])
+        unanimous = bool(np.all(labels == label))
+        row = dict(screening=assess(i, label if unanimous else None),
                    route=LABELS[label] if unanimous else "disagreement",
                    old_screening=old_reasons[i] or "PASS", similarity=float(coeff[i].max()),
                    reconstruction_error=float(errors[i]), water_score=float(z[i].max()),
                    water_limit=gate["limit"], broad_snr=float(obs[i, 4]))
         row.update({k: float(v) for k, v in zip(FEATURES, obs[i, :4], strict=True)})
+        if report_individual:
+            row["individual"] = {name: row["screening"] if unanimous else assess(i, int(vote))
+                                 for name, vote in zip(MODELS, labels, strict=True)}
         audit.append(row)
     return audit

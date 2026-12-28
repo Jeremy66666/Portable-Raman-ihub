@@ -38,7 +38,10 @@ class SavedSpectraTests(unittest.TestCase):
         self.assertEqual(set(doc["capabilities"]["Machine_Learning"]["endpoints"]),
                          {"pca_svm", "pca_svm_v2", "cnn", "transformer", "cnn_v2", "transformer_v2", "baseline_cnn",
                           "baseline_pca_svm", "baseline_ramanformer", "baseline_compare", "preprocess_spectra",
-                          "pure_compare"})
+                          "pure_compare", "training_data", "prepare_spectra", "split_grids", "fit_pca_svm",
+                          "fit_cnn", "fit_transformer", "test_holdout", "refit_all",
+                          "input_data", "train_models", "analysis_pca_svm", "analysis_cnn",
+                          "analysis_transformer", "baseline_svm", "baseline_deepcnn", "baseline_transformer"})
         self.assertEqual(set(doc["capabilities"]["Machine_Learning"]["endpoints"]),
                          CAPABILITIES["Machine_Learning"])
         self.assertEqual(len(set(h.service for h in SERVICES.values())), 3)

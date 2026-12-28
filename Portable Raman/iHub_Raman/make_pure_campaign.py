@@ -6,7 +6,6 @@ from pathlib import Path
 from bind_campaigns import _campaign
 from raman.capabilities import PURE_COMPARE
 from raman.hub_health import BROKER_ID, local_session
-from raman.ml_pure import REFERENCE
 
 TITLE = "06 Raman Pure Model Comparison"
 
@@ -17,10 +16,11 @@ def document(broker, metadata):
             or not isinstance(endpoints.get(PURE_COMPARE), dict) or metadata.get("lifecycle_error")):
         raise ValueError("The current Raman pure model service must be online.")
     doc = _campaign(broker, metadata, PURE_COMPARE, title=TITLE,
-                    description="High 300 ms pure R6G, MB and DI water. Run @reference to replay the three "
-                    "training grids or replace it with one completed scan folder name. Local analysis only.")
+                    description="Select or type 1-3 saved scan folders in Inputs. Choose the true samples for accuracy. "
+                    "Use @reference for the three 01 training scans.")
     action, text = doc["task_groups"][0]["tasks"]
-    action["manual_input_values"] = {"session_id": REFERENCE}
+    action["capability_metadata"]["endpoints_schema"].pop("x-raman-folders", None)
+    action["manual_input_values"] = {"session_id": ""}
     text["manual_input_values"]["__visualization_name"] = "PCA-SVM | CNN | Transformer"
     return doc
 

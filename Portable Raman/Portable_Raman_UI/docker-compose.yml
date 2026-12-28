@@ -1,7 +1,7 @@
 name: portable-raman-ui
 services:
   portable-raman-ui:
-    image: pcl-ihub-ui:0.118.10-portable-raman.4
+    image: pcl-ihub-ui:0.118.10-portable-raman.9-source
     pull_policy: never
     container_name: portable-raman-ui
     restart: unless-stopped

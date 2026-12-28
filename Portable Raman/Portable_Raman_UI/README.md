@@ -8,9 +8,17 @@ The project `00000000-0000-4000-8000-000000000001` presents three services at th
 | --- | --- | --- | --- |
 | PORTABLE RAMAN | `portable-raman` | `Portable_Raman` | `open_controller`, `calibration`, `auto_focus`, `line_scan`, `grid_scan` |
 | GLOBUS TRANSFER | `raman-globus-transfer` | `Globus_Transfer` | `globus_transfer` |
-| MACHINE LEARNING | `raman-machine-learning` | `Machine_Learning` | `pca_svm`, `cnn`, `transformer` |
+| MACHINE LEARNING | `raman-machine-learning` | `Machine_Learning` | `input_data`, `train_models`, `analysis_pca_svm`, `analysis_cnn`, `analysis_transformer`, `baseline_svm`, `baseline_deepcnn`, `baseline_transformer` |
 
 The editor selects the dedicated broker when opening an empty campaign, including an empty draft originally associated with broker 1. A nonempty campaign keeps its saved association. Rebind such a file explicitly if the instrument moves. Other projects keep their existing broker choices and omit the dedicated broker. Generic document tools, campaign inputs and renderers stay available.
+
+## Machine learning
+
+The **+** menu shows eight workflow nodes when the station registers them. Campaigns saved with other endpoints still use their original metadata. A station without workflow nodes keeps its full menu.
+
+- In **input_data**, leave the three rows blank to review the 15 training grids. For analysis, choose one to three complete High 300 ms scans from **sessions** or **Data_Base**. Use **Type** for an exact folder name or **Browse** to select a local scan folder in Edge or Chrome on localhost. The browser may request permission to read the folder. It checks the folder name and the SHA-256 digest of `completion.json` against the station catalog locally, then supplies only the folder name. The same controls work in existing **pure_compare** nodes.
+- Select **R6G**, **MB** or **DI Water** as the ground truth to measure accuracy. Choose **Unknown** to skip accuracy scoring.
+- In **train_models**, **Review** previews the saved results and settings. **Retrain** saves a separate V2.2 candidate. **Advanced settings** groups the data, PCA-SVM, CNN, Transformer and rejection parameters. **Reset all** restores the defaults. The baseline models retain their original settings.
 
 ## Building a scan after Auto Focus
 
@@ -46,7 +54,7 @@ The example uses broker ID 2. Rebuild with your own dedicated numeric broker ID 
 From the parent directory, use the dedicated broker's numeric iHub ID. For ID 2 the command is
 
 ```powershell
-docker build --pull=false --progress=plain --build-arg BROKER_ID=2 -t pcl-ihub-ui:0.118.10-portable-raman.4 Portable_Raman_UI
+docker build --pull=false --progress=plain --build-arg BROKER_ID=2 -t pcl-ihub-ui:0.118.10-portable-raman.9-source Portable_Raman_UI
 ```
 
 Keep the original image `pcl-ihub-ui:0.118.10-menu.2-meep.4892223` locally. The build checks the hashes of 3 original scripts and 8 project route files. It verifies both the Portable and PCL selection rules, tests stale blank and nonempty campaigns, parses all transformed JavaScript, checks the route references, assigns fresh asset URLs and verifies the resulting files. A mismatch stops the build. Review the overlay against the new upstream UI before changing any expected hashes.
@@ -58,7 +66,7 @@ Back up the existing Nginx template. Insert only the marked project location ins
 ## Verify a rollout
 
 1. Start the dedicated UI with `docker compose up -d --wait` here. Leave the original ihub-ui and the PCL image in place. Refresh open browser tabs after deployment.
-2. Open the private project. Check that **Browse capabilities** lists the three capabilities above. Confirm the broker shown in a new Campaign is **Portable Raman Broker**. Inside a task group, use **+** to check the three service labels, then verify the five **PORTABLE RAMAN** operations and all three **MACHINE LEARNING** endpoints.
+2. Open the private project. Check that **Browse capabilities** lists the three capabilities above. Confirm the broker shown in a new Campaign is **Portable Raman Broker**. Inside a task group, use **+** to check the three service labels, then verify the five **PORTABLE RAMAN** operations and eight **MACHINE LEARNING** endpoints. Check the folder picker in **input_data** and the default **Review** mode in **train_models**.
 3. Open the original PCL project and verify the original EBL and ALD entries and the original broker remain available.
 4. Run **00 Open Raman Controller** to verify the connection. Run **01 Auto Focus**, check for **Save locally only** and cancel locally. Run **02 Globus Transfer** with a blank session ID to check the local picker without sending files. Close the picker and run **03 Auto Focus and Transfer**. Verify that the settings show **Save locally + VT ARC folder on success** while Globus waits. Cancel locally to keep the instrument idle. Cancellation ends the focus request without uploading.
 

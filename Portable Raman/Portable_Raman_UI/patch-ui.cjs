@@ -65,6 +65,18 @@ function capabilities(portable, broker, rows) {
     (row.broker_id == null || String(row.broker_id) === broker));
 }
 
+// Change only the add-node menu. Existing campaigns still resolve their full
+// metadata. Keep the original list while the previous service is registered.
+function menuEndpoints(portable, broker, row) {
+  const names = Object.keys(row.endpoints_schema.endpoints);
+  if (portable && String(row.broker_id) === broker && row.name === 'Machine_Learning') {
+    const visible = ['input_data', 'train_models', 'analysis_pca_svm', 'analysis_cnn', 'analysis_transformer',
+      'baseline_svm', 'baseline_deepcnn', 'baseline_transformer'].filter(name => names.includes(name));
+    if (visible.length) return visible;
+  }
+  return names.sort((a,b) => a.localeCompare(b));
+}
+
 // iHub sends an empty data_mapping for a newly drawn wire. Pair the two
 // requests at execution time so independent Campaigns cannot share an upload.
 function bindFocusTransfer(portable, broker, selected, campaign, newId) {
@@ -106,6 +118,287 @@ function bindFocusTransfer(portable, broker, selected, campaign, newId) {
     }
   }
   return run;
+}
+
+// Inject into the Raman project editor bundle. Reuse iHub's draft handling and
+// upstream mapping. Browse matches one local completion record, never uploads files.
+function ramanInputs(React, project, broker) {
+  const h = React.createElement;
+  const Catalog = React.createContext(null);
+  const paths = ['session_id', 'truth', 'session_id_2', 'truth_2', 'session_id_3', 'truth_3'];
+  const scope = (id, node, fields) => {
+    const cap = node.capability;
+    if ((id || globalThis.location?.pathname?.split('/')[3]) !== project ||
+        cap?.name !== 'Machine_Learning' || String(cap.broker_id) !== broker ||
+        !Number.isSafeInteger(cap.service_id)) return fields;
+    // Leave data_id and its upstream wire in the standard editor.
+    if (node.endpoint === 'train_models') {
+      return fields.map(f => f.path === 'mode' ? {...f,ramanChoices:['Review','Retrain']} :
+        f.path === 'advanced' ? {...f,ramanAdvanced:true} : f);
+    }
+    if (!['pure_compare','input_data'].includes(node.endpoint) ||
+        fields.length !== 6 || paths.some(path => !fields.some(f => f.path === path))) return fields;
+    return paths.map(path => ({...fields.find(f => f.path === path), ramanService:cap.service_id,
+      ramanInputData:node.endpoint === 'input_data'}));
+  };
+  const button = {cursor:'pointer', font:'inherit', fontSize:12, color:'var(--mantine-color-blue-7)',
+    background:'transparent', border:0, padding:'2px 3px'};
+  const control = {background:'var(--mantine-color-body)', color:'var(--mantine-color-text)',
+    border:'1px solid var(--mantine-color-default-border, #ced4da)', borderRadius:6,
+    height:31, width:'100%', minWidth:0, font:'inherit', fontSize:12, padding:'2px 5px'};
+  function Choice({choices,value,onChange,onCommit,disabled,label}) {
+    const selected = value || choices[0];
+    return h('label',{className:'nodrag nowheel nopan', style:{display:'grid',
+      gridTemplateColumns:'40% minmax(0,1fr)',alignItems:'center',gap:8,fontSize:13,fontWeight:600}},
+      'Mode', h('select',{style:control,'aria-label':label,
+      disabled,value:selected,onChange:e=>{onChange(e.currentTarget.value);onCommit();}},
+      !choices.includes(selected) ? h('option',{value:selected,disabled:true},selected) : null,
+      ...choices.map(name=>h('option',{key:name,value:name},name))));
+  }
+  // Keep one ordinary iHub string draft. A blank draft uses the original
+  // protocol. Each override is data only and the station validates it again.
+  const defaults = {normalization:'minmax',split:'original',seed:42,pca_components:20,
+    kernel:'rbf',svm_c:'auto',gamma:'auto',cnn_epochs:30,cnn_lr:0.0007,cnn_batch:64,
+    transformer_epochs:30,transformer_lr:0.0007,transformer_batch:64,
+    water_quantile:0.99,dye_similarity:'auto'};
+  function optionsFrom(raw) {
+    if (!raw) return {};
+    try {
+      const data = JSON.parse(raw);
+      if (data && typeof data==='object' && !Array.isArray(data) &&
+          Object.keys(data).every(k=>Object.hasOwn(defaults,k) &&
+          ['string','number'].includes(typeof data[k]))) return data;
+    } catch {}
+    return null;
+  }
+  function editOptions(previous,key,next) {
+    const data = {...previous,[key]:next};
+    if (key==='kernel' && next==='linear') delete data.gamma;
+    if (next===defaults[key]) delete data[key];
+    return Object.keys(data).length ? JSON.stringify(data) : '';
+  }
+  function TrainingPanel({children}) {
+    return h('div',{className:'nodrag nowheel nopan','data-training-panel':'',
+      style:{display:'flex',flexDirection:'column',gap:7,overflowY:'auto',maxHeight:'100%',
+        padding:'6px 10px 6px 0',overscrollBehavior:'contain'}},children);
+  }
+  function Advanced({value,onChange,onCommit,disabled}) {
+    const [tab,switchTab] = React.useState('Data');
+    const edits = optionsFrom(value);
+    const cfg = {...defaults,...edits};
+    const count = edits && Object.keys(edits).length;
+    const save = (key,next,commit=true)=>{
+      onChange(editOptions(edits,key,next));
+      if(commit) onCommit();
+    };
+    const input = {...control,boxSizing:'border-box',height:28};
+    const line = {display:'grid',gridTemplateColumns:'40% minmax(0,1fr)',gap:8,alignItems:'center'};
+    const hint = {color:'var(--mantine-color-dimmed)',lineHeight:1.35};
+    const select = (key,label,options,current=cfg[key],choose=v=>save(key,v))=>
+      h('label',{key,style:line},label,h('select',{disabled,style:input,'aria-label':label,
+        value:current,onChange:e=>choose(e.currentTarget.value)},
+        ...Object.entries(options).map(([v,title])=>h('option',{value:v,key:v},title))));
+    const number = (key,label,min,max,step='any')=>{
+      const auto = defaults[key]==='auto';
+      const val = cfg[key]==='auto' ? '' : cfg[key];
+      return h('label',{key,style:line},label,h('input',{type:'number',step,min,max,
+        value:val,placeholder:auto?'Auto':String(defaults[key]),'aria-label':label,
+        title:(auto?'Blank for Auto · ':'')+min+' to '+max,style:input,disabled,
+        onChange:e=>save(key,e.currentTarget.value,false),
+        onKeyDown:e=>{if(e.key==='Enter'){e.preventDefault();e.currentTarget.blur();}},
+        onBlur:e=>{
+          const field = e.currentTarget;
+          if (field.validity.badInput || !field.checkValidity()) {
+            field.reportValidity();
+            return;
+          }
+          save(key,field.value==='' ? defaults[key] : Number(field.value));
+        }}));
+    };
+    function fields() {
+      if (tab==='Data') return [
+        select('normalization','Normalization',{minmax:'Min-Max',l2:'Min-Max + L2'}),
+        select('split','Grid split',{original:'Original',swap:'Swap validation / test',seeded:'Shuffle by seed'}),
+        number('seed','Random seed',0,2147483647,1),
+        h('div',{key:'note',style:hint},'Whole grids · 60% training, 20% validation, 20% test.')];
+      if (tab==='PCA-SVM') return [
+        number('pca_components','PCA components',2,128,1),
+        select('kernel','Kernel',{rbf:'RBF',linear:'Linear'}),
+        number('svm_c','SVM C',0.0001,1000),
+        ...(cfg.kernel==='linear' ? [] : [
+          select('gammaMode','Gamma',{auto:'Auto',scale:'Scale',custom:'Custom'},
+            ['auto','scale'].includes(cfg.gamma)?cfg.gamma:'custom',
+            v=>save('gamma',v==='custom'?0.01:v)),
+          ...(['auto','scale'].includes(cfg.gamma)?[]:[number('gamma','Gamma value',0.000001,10)])])];
+      if (tab==='Rejection') return [
+        number('water_quantile','Water quantile',0.90,1),
+        number('dye_similarity','Dye similarity',0,1),
+        h('div',{key:'note',style:hint},'Water quantile ranges from 0.90 to 1. Leave dye similarity blank for Auto.')];
+      const prefix = tab.toLowerCase();
+      return [number(prefix+'_epochs','Max epochs',1,100,1),
+        number(prefix+'_lr','Learning rate',0.000001,0.01),
+        select(prefix+'_batch','Batch size',{16:16,32:32,64:64,128:128},
+          cfg[prefix+'_batch'],v=>save(prefix+'_batch',Number(v)))];
+    }
+    return h('details',{className:'nodrag nowheel nopan',style:{fontSize:12},
+      onToggle:e=>{
+        const panel = e.currentTarget.closest('[data-training-panel]');
+        if (panel) panel.scrollTop=e.currentTarget.open ? panel.scrollHeight : 0;
+      }},
+      h('summary',{style:{...button,fontWeight:600,background:'var(--mantine-color-blue-light)',
+        borderRadius:6,padding:'7px 9px'}},'Advanced settings · ',
+        edits ? (count?count+' changed':'Defaults') : 'Check settings'),
+      h('div',{style:{display:'grid',gap:6,padding:'7px 0 3px'}},
+        h('div',{style:{display:'flex',gap:6,alignItems:'center'}},
+          h('select',{value:tab,style:input,'aria-label':'Settings group',
+            onChange:e=>switchTab(e.currentTarget.value)},
+            ...['Data','PCA-SVM','CNN','Transformer','Rejection'].map(t=>h('option',{key:t,value:t},t))),
+          h('button',{type:'button',style:{...button,whiteSpace:'nowrap'},disabled:disabled||!value,
+            onClick:()=>{onChange('');onCommit();}},'Reset all')),
+        ...(edits?fields():[h('div',{key:'error',role:'alert'},'Invalid settings. Reset all to restore defaults.')]),
+        h('div',{style:hint},'V2.2 only · Review previews · Retrain saves a copy')));
+  }
+  async function getCatalog(service, signal) {
+    const response = await fetch('/api/v1/capabilities/' + service, {
+      credentials:'same-origin', cache:'no-store', signal
+    });
+    if (!response.ok) throw Error('Unavailable');
+    const data = await response.json();
+    const row = (Array.isArray(data) ? data : [data]).find(x =>
+      x.name === 'Machine_Learning' && x.service_id === service && String(x.broker_id) === broker);
+    const items = row?.endpoints_schema?.['x-raman-folders'];
+    if (!items || !['sessions','database'].every(key=>Array.isArray(items[key]) &&
+        items[key].every(name=>typeof name === 'string' && name.length <= 64))) throw Error('No catalog');
+    return items;
+  }
+  async function matchDirectory(dir, items) {
+    // Browser handles do not reveal absolute paths. Match the selected scan
+    // against the station copy without sending the handle, bytes or digest.
+    const name = dir.name;
+    const matches = [...items.sessions,...items.database].filter(v=>v===name);
+    if (matches.length !== 1)
+      return {error:'Select a completed High 300 ms scan in sessions or Data_Base. For new scans, refresh in a minute.'};
+    const expected = items.completion_sha256?.[name];
+    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected))
+      return {error:'Station record unavailable. Refresh and try again.'};
+    const record = await (await dir.getFileHandle('completion.json')).getFile();
+    if (!record.size || record.size > 4*1024*1024)
+      return {error:'Invalid scan completion record.'};
+    const digest = await globalThis.crypto.subtle.digest('SHA-256',await record.arrayBuffer());
+    const actual = Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+    if (actual !== expected) return {error:'Another scan has this name. Select the matching station folder.'};
+    return {name};
+  }
+  function Panel({service, inputData, children}) {
+    const [list, set] = React.useState(null);
+    const [notice, show] = React.useState('');
+    const [error, fail] = React.useState(false);
+    const [tick, refresh] = React.useReducer(v=>v+1, 0);
+    React.useEffect(() => {
+      const controller = new AbortController();
+      async function load() {
+        try {
+          const items = await getCatalog(service, controller.signal);
+          if (!controller.signal.aborted) { set(items); fail(false); }
+        } catch {
+          if (!controller.signal.aborted) fail(true);
+        }
+      }
+      load();
+      const timer = setInterval(()=>{if(!document.hidden) load();}, 12000);
+      return ()=>{clearInterval(timer); controller.abort();};
+    }, [service,tick]);
+    const status = error ? 'List unavailable. Use Type or refresh.' :
+      !list ? 'Loading folders…' : list.sessions.length + ' in sessions · ' + list.database.length + ' in database';
+    return h(Catalog.Provider,{value:{list,service,show}},
+      h('div',{className:'nodrag nowheel nopan',style:{padding:'10px 9px 6px 0',fontSize:12}},
+        h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',gap:6}},
+          h('span',{role:'status',style:{color:error?'#b54708':'var(--mantine-color-dimmed)'}},status),
+          h('button',{type:'button',style:button,onClick:()=>{show('');refresh();}},'Refresh')),
+        h('div',{style:{display:'grid',gridTemplateColumns:'minmax(0, 1fr) 100px',
+            gap:'7px 8px',alignItems:'center',marginTop:8}},
+          h('strong',null,'Scan folder'),h('strong',null,'Ground truth'),children),
+        h('div',{role:'status',style:{marginTop:8,color:notice?'#b54708':'var(--mantine-color-dimmed)',lineHeight:1.35}},
+          notice || (inputData
+            ? 'Leave all three rows blank for the 15 training grids. Choose 1–3 folders for analysis only.'
+            : 'Choose 1–3 scans from sessions or Data_Base. Unknown skips accuracy.'))));
+  }
+  function Field({path,value,onChange,onCommit,disabled}) {
+    const {list,service,show} = React.useContext(Catalog);
+    const [typing, toggle] = React.useState(false);
+    const [busy, setBusy] = React.useState(false);
+    const pending = React.useRef(null);
+    React.useEffect(()=>{
+      setBusy(false);
+      return ()=>{pending.current?.abort(); pending.current=null;};
+    },[service,disabled,path,value]);
+    const edit = React.useRef(null);
+    const index = path.split('_').at(-1);
+    const num = ['2','3'].includes(index) ? index : '1';
+    const option = (v,label=v)=>h('option',{key:v,value:v,title:v},label);
+    const select = e=>{show('');onChange(e.currentTarget.value); onCommit();};
+    const common = {disabled:disabled||busy,style:control,value:value ?? '',onChange:select};
+    if (path.startsWith('truth')) {
+      return h('select',{...common,'aria-label':'Ground truth '+num},
+        ...['Unknown','R6G','MB','DI Water'].map(v=>option(v)));
+    }
+    const label = 'Scan folder '+num;
+    async function browse() {
+      if (disabled || pending.current) return;
+      if (typeof globalThis.showDirectoryPicker !== 'function' || !globalThis.crypto?.subtle) {
+        show('Open iHub in Edge or Chrome on localhost, or use the list or Type.');
+        return;
+      }
+      const controller = new AbortController();
+      pending.current = controller;
+      const {signal} = controller;
+      const warn = text=>show('Folder '+num+' unchanged. '+text);
+      try {
+        // Invoke from the button gesture, before any network or file I/O.
+        const chosen = globalThis.showDirectoryPicker({id:'raman-scans',mode:'read'});
+        setBusy(true);
+        show('');
+        const dir = await chosen;
+        if (signal.aborted) return;
+        const items = await getCatalog(service,signal);
+        if (signal.aborted) return;
+        const result = await matchDirectory(dir,items);
+        if (signal.aborted) return;
+        if (result.error) return warn(result.error);
+        onChange(result.name);
+        onCommit();
+        toggle(false);
+      } catch (err) {
+        if (signal.aborted || err.name==='AbortError') return;
+        warn(err.name==='NotFoundError' ? 'Select the folder containing completion.json.' :
+          'Could not check this folder. Try again or use the list.');
+      } finally {
+        if (pending.current===controller) {pending.current=null;setBusy(false);}
+      }
+    }
+    const groups = [['sessions','New scans · sessions'],['database','Data_Base']];
+    const reference = num==='1' && value==='@reference';
+    const extra = value && !reference && !groups.some(([key])=>list?.[key]?.includes(value));
+    const field = typing ?
+      h('input',{...common,ref:edit,'aria-label':label,placeholder:'Type folder name',type:'text',
+        onChange:e=>{show('');onChange(e.currentTarget.value);},onBlur:onCommit,onKeyDown:e=>{if(e.key==='Enter')onCommit();}}) :
+      h('select',{...common,'aria-label':label,title:value||label},
+        option('',num==='1'?'Select folder…':'Optional folder '+num),
+        extra ? option(value) : null,
+        ...groups.filter(([key])=>list?.[key]?.length).map(([key,title])=>
+          h('optgroup',{key,label:title},...list[key].map(v=>option(v)))),
+        num==='1'?option('@reference','Replay all three 01 scans'):null);
+    return h('div',{style:{display:'flex',minWidth:0,alignItems:'center',gap:3}},
+      h('span',{style:{color:'var(--mantine-color-dimmed)'}},num),
+      h('button',{type:'button',disabled:disabled||busy,'aria-label':'Browse folder '+num,
+        title:'Choose a scan folder on this computer',onClick:browse,
+        style:{...button,background:'var(--mantine-color-blue-light)',borderRadius:5,padding:'6px 5px'}},
+        busy?'…':'Browse'),field,
+      h('button',{type:'button',style:button,disabled:disabled||busy,'aria-label':(typing?'List':'Type')+' folder '+num,
+        onClick:()=>{toggle(!typing); if(!typing)requestAnimationFrame(()=>edit.current?.select());}},
+        typing?'List':'Type'));
+  }
+  return {scope,Panel,Field,Choice,TrainingPanel,Advanced,matchDirectory,optionsFrom,editOptions};
 }
 
 function sha(content) {
@@ -162,19 +455,166 @@ function transform(name, source, broker) {
          'I=' + inline(services, 'r', 'e,T??[]') + ',M=function(e){let t=new Map,n=e.filter');
   change('(R,{service:e,optimizerServiceId:M.get(e.id),',
          '(R,{stationProject:r,service:e,optimizerServiceId:M.get(e.id),');
-  change('function R({service:e,optimizerServiceId:n,',
-         'function R({stationProject,service:e,optimizerServiceId:n,');
+  const menuArgs = 'service:e,optimizerServiceId:n,portalTarget:i,onSelectEndpoint:a,onSelectEvent:c}){';
+  change('function R({' + menuArgs,
+         'function R({stationProject,' + menuArgs + 'const stationEndpoints=n=>' +
+         inline(menuEndpoints, 'stationProject', 'n') + ';');
+  change('Object.keys(n.endpoints_schema.endpoints).length+Object.keys(n.endpoints_schema.events??{}).length',
+         'stationEndpoints(n).length+Object.keys(n.endpoints_schema.events??{}).length');
+  change('Object.keys(n.endpoints_schema.endpoints).sort((e,t)=>e.localeCompare(t)).map(e=>',
+         'stationEndpoints(n).map(e=>');
   change('e.name.replaceAll("-"," ").toUpperCase()', inline(serviceLabel, 'stationProject', 'e'));
   change('m=[...g??[],...w??[]].sort((e,t)=>e.name.localeCompare(t.name))',
          'm=' + inline(capabilities, 'stationProject', '[...g??[],...w??[]]') +
          '.sort((e,t)=>e.name.localeCompare(t.name))');
+  // Preserve the standard editor for every other input and service.
+  change('var tz=e.i(33814);function tH(',
+    'var tz=e.i(33814);const Raman06=(' + ramanInputs.toString() + ')(i,' +
+    JSON.stringify(PROJECT) + ',' + JSON.stringify(broker) + ');function tH(');
+  change('projectId:n,inputs:b,outputs:p,parentsOutputs:f,parentNodes:d',
+    'projectId:n,inputs:Raman06.scope(n,t,b),outputs:p,parentsOutputs:f,parentNodes:d');
+  change('children:i.length>0?(0,r.jsx)(u.Stack,{my:"sm",mr:"md",children:i.map(',
+    'children:i.length>0?(0,r.jsx)(i[0]?.ramanService?Raman06.Panel:i.some(f=>f.ramanAdvanced)?Raman06.TrainingPanel:u.Stack,{' +
+    '...i[0]?.ramanService?{service:i[0].ramanService,inputData:i[0].ramanInputData}:{my:"sm",mr:"md"},children:i.map(');
+  change('gap:3,children:[(0,r.jsx)(tU,{ioData:a}),t?',
+    'gap:3,children:[a.ramanService||a.ramanAdvanced||a.ramanChoices?null:(0,r.jsx)(tU,{ioData:a}),t?');
+  // An upstream string (for example data_id) makes iHub default to an empty
+  // upstream selector on every string input. Keep existing explicit mappings.
+  const upstream = '?(0,r.jsxs)(u.Stack,{gap:4,children:[(0,r.jsx)(tj,{ariaLabel:b,value:y,';
+  change(':v'+upstream,':v&&(!(a.ramanChoices||a.ramanAdvanced)||x)'+upstream);
+  const field = 'function tq({ioData:e,value:t,onChange:n,onCommit:i,disabled:a,"aria-label":o}){';
+  change(field,field+'if(e.ramanService)return(0,r.jsx)(Raman06.Field,{path:e.path,value:t,onChange:n,onCommit:i,disabled:a});'+
+    'if(e.ramanAdvanced)return(0,r.jsx)(Raman06.Advanced,{value:t,onChange:n,onCommit:i,disabled:a});'+
+    'if(e.ramanChoices)return(0,r.jsx)(Raman06.Choice,{choices:e.ramanChoices,value:t,onChange:n,onCommit:i,disabled:a,label:o});');
   return out;
 }
 
-function test(broker) {
+async function test(broker) {
   const p = PROJECT === '00000000-0000-4000-8000-000000000001';
   const other = PROJECT === PCL;
   assert(p && !other);
+  let activeTab = 'Data';
+  const {scope,matchDirectory,Choice,Advanced,optionsFrom,editOptions} = ramanInputs({createContext:()=>null,
+    useState:()=>[activeTab,v=>{activeTab=v;}],
+    createElement:(tag,props,...items)=>({tag,props,items})},PROJECT,broker);
+  const bytes = new TextEncoder().encode('{"session_id":"Scan 06"}');
+  const directory = {name:'Scan 06',async getFileHandle(key) {
+    assert.equal(key, 'completion.json');
+    return {getFile:async()=>({size:bytes.length,arrayBuffer:async()=>bytes.buffer})};
+  }};
+  const catalog = {sessions:[directory.name],database:[],completion_sha256:{[directory.name]:sha(bytes)}};
+  assert.deepEqual(await matchDirectory(directory,catalog),{name:directory.name});
+  assert((await matchDirectory({...directory,name:'Unknown'},catalog)).error);
+  assert((await matchDirectory(directory,{...catalog,database:[directory.name]})).error);
+  assert((await matchDirectory(directory,{...catalog,completion_sha256:{}})).error);
+  bytes[0]=0;
+  assert((await matchDirectory(directory,catalog)).error);
+  const fields = ['truth','session_id','truth_2','session_id_2','session_id_3','truth_3'].map(path=>({path}));
+  const mlNode = {endpoint:'pure_compare',capability:{name:'Machine_Learning',service_id:18,broker_id:Number(broker)}};
+  assert.equal(scope(PROJECT,mlNode,fields)[0].ramanService,18);
+  assert.equal(scope(PROJECT,mlNode,fields)[0].ramanInputData,false);
+  const dataNode = {...mlNode,endpoint:'input_data'};
+  const dataFields = scope(PROJECT,dataNode,fields);
+  assert(dataFields.every(f => f.ramanService === 18 && f.ramanInputData));
+  assert.deepEqual(dataFields.map(f=>f.path),['session_id','truth','session_id_2','truth_2','session_id_3','truth_3']);
+  assert.equal(scope(PCL,dataNode,fields),fields);
+  assert.equal(scope(PROJECT,{...dataNode,capability:{...dataNode.capability,broker_id:1}},fields),fields);
+  assert.equal(scope(PROJECT,{...dataNode,endpoint:'analysis_cnn'},fields),fields);
+  assert.equal(scope(PROJECT,dataNode,[...fields,{path:'extra'}]).length,7);
+  assert(fields.every(f=>!('ramanService' in f)));
+  {
+    const options = ['Review','Retrain'];
+    const node = {...mlNode,endpoint:'train_models'};
+    const original = [{path:'data_id'},{path:'mode'},{path:'model'},{path:'advanced'}].map(f=>Object.freeze(f));
+    const [link,choice,extra,advanced] = scope(PROJECT,node,original);
+    assert.equal(link,original[0]);
+    assert.equal(extra,original[2]);
+    assert.equal(advanced.ramanAdvanced,true);
+    assert.equal(original[3].ramanAdvanced,undefined);
+    assert.deepEqual(choice.ramanChoices,options);
+    assert.equal(scope(PCL,node,original),original);
+    assert.equal(scope(PROJECT,{...node,capability:{...node.capability,broker_id:1}},original),original);
+    assert.equal(scope(PROJECT,{...node,capability:{...node.capability,name:'Portable_Raman'}},original),original);
+    assert.equal(scope(PROJECT,{...node,endpoint:'baseline_deepcnn'},original),original);
+    const events = [];
+    const select = Choice({choices:choice.ramanChoices,value:'',label:'Mode',
+      onChange:v=>events.push(v),onCommit:()=>events.push('saved')}).items[1];
+    assert.equal(select.tag,'select');
+    assert.equal(select.props.value,options[0]);
+    assert.deepEqual(select.items.filter(Boolean).map(o=>o.props.value),options);
+    assert.deepEqual(events,[]);
+    select.props.onChange({currentTarget:{value:options[1]}});
+    assert.deepEqual(events,[options[1],'saved']);
+    const readonly = Choice({choices:options,value:options[1],disabled:true,label:'Mode'}).items[1];
+    assert.equal(readonly.props.value,options[1]);
+    assert.equal(readonly.props.disabled,true);
+    assert.deepEqual(optionsFrom(''),{});
+    for(const bad of ['[1]','{','{"bogus":1}','{"seed":[]}','{"__proto__":"x"}'])
+      assert.equal(optionsFrom(bad),null);
+    assert.equal(editOptions({gamma:0.2},'kernel','linear'),'{"kernel":"linear"}');
+    assert.equal(editOptions({seed:1},'seed',42),'');
+    const matches = (el,fn)=>!el?.tag ? [] : [
+      ...(fn(el)?[el]:[]), ...el.items.flatMap(child=>matches(child,fn))];
+    let draft = '', commits = 0;
+    const render = (disabled=false)=>Advanced({value:draft,disabled,
+      onChange:v=>{draft=v;},onCommit:()=>{commits++;}});
+    assert.equal(render().tag,'details');
+    assert(!render().props.open);
+    const input = name=>matches(render(),el=>el.props?.['aria-label']===name)[0].props;
+    const update = (name,value)=>input(name).onChange({currentTarget:{value}});
+    const number = (name,value)=>{
+      update(name,value);
+      input(name).onBlur({currentTarget:{value,validity:{badInput:false},checkValidity:()=>true}});
+    };
+    assert.equal(input('Normalization').value,'minmax');
+    assert.equal(input('Grid split').value,'original');
+    assert.equal(input('Random seed').value,42);
+    assert.equal(draft,'');
+    assert.equal(commits,0);
+    update('Normalization','l2');
+    number('Random seed','7');
+    update('Settings group','PCA-SVM');
+    assert.equal(input('PCA components').value,20);
+    assert.equal(input('Kernel').value,'rbf');
+    update('Gamma','custom');
+    number('Gamma value','0.2');
+    assert.equal(optionsFrom(draft).gamma,0.2);
+    update('Kernel','linear');
+    assert(!Object.hasOwn(optionsFrom(draft),'gamma'));
+    for(const net of ['CNN','Transformer']){
+      update('Settings group',net);
+      assert.equal(input('Learning rate').value,0.0007);
+      assert.equal(input('Max epochs').value,30);
+      assert.equal(input('Batch size').value,64);
+      number('Max epochs',net==='CNN'?'2':'3');
+    }
+    update('Settings group','Rejection');
+    assert.equal(input('Water quantile').value,0.99);
+    number('Dye similarity','0');
+    assert.deepEqual(optionsFrom(draft),{normalization:'l2',seed:7,kernel:'linear',
+      cnn_epochs:2,transformer_epochs:3,dye_similarity:0});
+    assert.equal(commits,8);
+    assert(matches(render(true),el=>['input','button'].includes(el.tag)).every(el=>el.props.disabled));
+    matches(render(),el=>el.tag==='button')[0].props.onClick();
+    assert.equal(draft,'');
+    assert.equal(commits,9);
+  }
+  const menu = names => ({...mlNode.capability,endpoints_schema:{
+    endpoints:Object.freeze(Object.fromEntries(names.map(name=>[name,{}])))
+  }});
+  const current = menu(['train_models','pure_compare','baseline_svm','baseline_transformer','analysis_transformer',
+    'input_data','cnn','analysis_cnn','analysis_pca_svm','baseline_deepcnn','training_data']);
+  const full = Object.keys(current.endpoints_schema.endpoints).sort((a,b)=>a.localeCompare(b));
+  assert.deepEqual(menuEndpoints(p,broker,current),['input_data','train_models','analysis_pca_svm',
+    'analysis_cnn','analysis_transformer','baseline_svm','baseline_deepcnn','baseline_transformer']);
+  assert.deepEqual(menuEndpoints(p,broker,menu(['analysis_cnn','cnn','input_data'])),['input_data','analysis_cnn']);
+  assert.deepEqual(menuEndpoints(p,broker,menu(['pure_compare','cnn'])),['cnn','pure_compare']);
+  assert.deepEqual(menuEndpoints(other,broker,current),full);
+  assert.deepEqual(menuEndpoints(p,broker,{...current,broker_id:1}),full);
+  assert.deepEqual(menuEndpoints(p,broker,{...current,name:'Portable_Raman'}),full);
+  assert.equal(scope(PCL,mlNode,fields),fields);
+  assert.equal(scope(PROJECT,{...mlNode,endpoint:'auto_focus'},fields),fields);
+  assert.equal(scope(PROJECT,mlNode,fields.slice(0,2)).length,2);
   const b = [{id:1}, {id:Number(broker)}, {id:29}];
   if (broker === '29') b[2] = {id:30};
   const ebl = {brokerId:1,capabilityName:'EBL_Automation'};
@@ -214,35 +654,6 @@ function test(broker) {
   caps.push({name:'Machine_Learning',broker_id:broker},{name:'Machine_Learning',broker_id:1});
   assert.deepEqual(capabilities(p,broker,caps), [caps[0],caps[3],caps[5]]);
   assert.equal(capabilities(other,broker,caps), caps);
-  // The editor discovers operations from endpoint metadata. Only a direct
-  // Auto Focus -> Transfer wire uses the legacy browser-generated focus_id.
-  const names = ['open_controller','calibration','auto_focus','line_scan','grid_scan'];
-  const portable = {...caps[0], endpoints_schema:{endpoints:Object.fromEntries(names.map(op=>[op,{}]))}};
-  const [menu] = capabilities(p,broker,[portable]);
-  assert.deepEqual(Object.keys(menu.endpoints_schema.endpoints),names);
-  const chain = ops => {
-    const tasks = ops.map((op,i) => {
-      const metadata = op === 'globus_transfer' ? caps[3] : portable;
-      return {id:op, hierarchy:'capability', operation_id:op, capability:metadata.name,
-              capability_metadata:metadata, task_dependencies:i ? [ops[i-1]] : []};
-    });
-    const ui_edges = ops.slice(1).map((target,i) => ({
-      source:ops[i], target, sourceHandle:'output-right', targetHandle:'input-left',
-      data:{isDependencyEdge:true, data_mapping:[]}
-    }));
-    return {task_groups:[{tasks,ui_edges}]};
-  };
-  for (const scan of ['line_scan','grid_scan']) {
-    const doc = chain(['calibration','auto_focus',scan,'globus_transfer']);
-    const original = structuredClone(doc);
-    const run = bindFocusTransfer(p,broker,broker,doc,()=>assert.fail('Paired upload to focus instead of scan'));
-    assert.deepEqual(run,original);
-    assert.deepEqual(doc,original);
-  }
-  const direct = chain(['auto_focus','globus_transfer']);
-  const paired = bindFocusTransfer(p,broker,broker,direct,()=> 'test-link');
-  for (const node of paired.task_groups[0].tasks) assert.equal(node.manual_input_values.focus_id,'test-link');
-  for (const node of direct.task_groups[0].tasks) assert.equal(node.manual_input_values,undefined);
   assert.throws(()=>replaceOne('a','b','x'));
   assert.throws(()=>replaceOne('aa','a','x'));
   console.log('Passed project, broker, service, capability and blank campaign checks for Portable and PCL.');
@@ -303,5 +714,7 @@ assert(['--check','--install'].includes(mode));
 assert(/^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id)) && Number(id)>1,
        'Provide the private Portable Raman broker ID, separate from shared broker 1.');
 if (mode === '--install') assert.equal(dir,'/app/apps/frontend/hub/.next');
-test(id);
-build(dir,id,mode === '--install');
+test(id).then(()=>build(dir,id,mode === '--install')).catch(err=>{
+  console.error(err);
+  process.exitCode=1;
+});

@@ -1,21 +1,35 @@
 # Portable Raman machine learning
 
-In iHub, open **+ → Services → MACHINE LEARNING → Machine_Learning** and select a model. Connect its `message` output to **Text** to view the results.
+## Campaign 07 and the two model families
 
-## Compare pure samples at High 300 ms
+The [07 Raman Training Pipeline](../iHub_Raman/portable_Raman_campaigns/07%20Raman%20Training%20Pipeline.icmp) is an unbound layout. Generate an operational copy from an empty directory with the local Raman service connected. Adjust the drive below if needed.
 
-Open [06 Raman Pure Model Comparison](../iHub_Raman/portable_Raman_campaigns/06%20Raman%20Pure%20Model%20Comparison.icmp). Set `session_id` in **pure_compare** to the exact name of a completed, calibrated High 300 ms scan with a matching dark frame. The folder must occur exactly once under `sessions/`, `Data_Base/R6G/`, `Data_Base/Methylene_Blue/` or `Data_Base/DI_Water/`. Run the campaign and open **Text → Preview**. The comparison writes one row per point to `Machine_Learning/comparisons/pure_*.csv`.
+```powershell
+$root = 'D:\Portable Raman'
+& "$root\Portable_Raman_Environment\Scripts\python.exe" -E -s -B "$root\iHub_Raman\make_ml_workflow.py"
+```
 
-PCA-SVM, CNN and Transformer each predict one of R6G, methylene blue or DI water. The summary excludes points marked `REVIEW`, including spectra with any clipped pixels. The individual `pca_svm`, `cnn` and `transformer` endpoints and their `_v2` aliases use these same classifiers.
+The generator reads the current broker registration and writes a new file without overwriting an existing campaign. Import it into the matching iHub project. The separate acquisition template binder handles 00–05.
 
-The default `@reference` replays the three original 20 × 20 training grids (1,200 spectra). Use separate acquisitions to assess generalization. The [training script](experiments/pure_300ms_20261227/train_pure_300ms.py) uses those three grids and writes a separate run directory. Training does not replace the models used by iHub.
+| Input and mode | Behavior |
+| --- | --- |
+| Blank inputs with **Review** | Check the 15 recorded grids and review the existing V2.2 and baseline runs. No fit occurs. |
+| One to three folders with **Review** | Use the installed models to analyze the selected scans. Supply known labels to score accuracy or leave them unknown. |
+| Blank inputs with **Retrain** | Fit a separate V2.2 candidate using the selected [advanced parameters](../iHub_Raman/raman/ml_advanced.py). Keep the live models and baseline run unchanged. |
 
-Set up the [ML environment](requirements.txt) in `Machine_Learning/.venv/`. The [inference worker](../iHub_Raman/raman/ml_pure_worker.py) verifies the release manifest and model checksums. Supply the matching `manifest.json`, `pca_svm.joblib`, `cnn.pt` and `transformer.pt` in `Machine_Learning/models/pure_300ms_20261227/`. Measurements, model files and generated reports stay on the workstation.
+The eight menu entries consist of `input_data`, `train_models`, three V2.2 analysis nodes and three baseline nodes. Each branch has its own Text output. The analysis branch uses PCA-SVM, CNN and Transformer with joint screening. The baseline branch uses PCA-SVM, DeepCNN and RamanFormer. A changed grid split prevents direct comparison with the fixed baseline holdout.
 
-For individual model nodes, you can supply the measurement in either of two ways.
+### Local artifacts
 
-- **Saved session** — Enter the exact High 300 ms scan folder name in `session_id`.
-- **Connected campaign** — Connect Auto Focus, Line Scan, Grid Scan, or Globus Transfer directly to the model. Leave `session_id` blank to use the session returned by that step.
+Install the [ML dependencies](requirements.txt) in `Machine_Learning/.venv/`. The [V2.2 protocol](experiments/pure_300ms_v2_2_20261228/train_v22.py) uses 3,600 training, 1,200 validation and 1,200 held-out spectra from separate grids. The final classifiers were refitted on all 6,000 spectra. Use independent scans to test generalization.
+
+The reference workstation keeps manifests and weights in `models/pure_300ms_v2_2_20261228/` and `models/pure_baseline_v1/`. Review also requires the matching run records under `experiments/<release>/run_01/` and the private training scans. The separate [baseline trainer](experiments/pure_baseline_v1/train_pure_baselines.py) retains the original workstation root and byte-level protocol checksum. The data, trained weights and generated reports stay local.
+
+## Campaign 06 and saved scans
+
+The [06 comparison template](../iHub_Raman/portable_Raman_campaigns/06%20Raman%20Pure%20Model%20Comparison.icmp) remains available for existing workflows. The updated `pure_compare` endpoint accepts up to three calibrated High 300 ms scans with matching dark references. Each name must resolve uniquely under `sessions/`, `Data_Base/R6G/`, `Data_Base/Methylene_Blue/` or `Data_Base/DI_Water/`. The [project UI](../Portable_Raman_UI/README.md) supports folder selection and manual input. Use `@reference` alone to replay the three original 01 grids.
+
+The comparison writes point-level predictions and a summary CSV under `Machine_Learning/comparisons/`. Training replays and other scans are summarized separately.
 
 ## Inspect a saved scan
 

@@ -2,7 +2,7 @@
 import json
 from concurrent.futures import Future, CancelledError
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from intersect_sdk import (
     IntersectBaseCapabilityImplementation, IntersectCapabilityError,
     IntersectService, IntersectServiceConfig, ControlPlaneConfig, HierarchyConfig,
@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .capabilities import RAMAN_SERVICE, TRANSFER_SERVICE, ML_SERVICE
 from .machine_learning import PYTHON as ML_PYTHON, compare, predict
 from . import ml_pure
+from .ml_training import TrainingRun
+from .ml_flow import Workflow
 from .session_names import AUTO_ID, SESSION_ID
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -238,10 +240,60 @@ class PureRequest(BaseModel):
                             description="Exact completed High 300 ms scan name in sessions or Data_Base.")
 
 
+Truth = Literal["Unknown", "R6G", "MB", "DI Water"]
+
+
 class PureComparisonRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    session_id: str = Field(default=ml_pure.REFERENCE, pattern=f"^(?:@reference|{SESSION_ID.pattern})$",
-                            description="Use @reference for the three training grids or enter one completed High 300 ms scan name.")
+    session_id: str = Field(default="", pattern=f"^(?:@reference|{SESSION_ID.pattern})?$",
+                            description="Select or type a scan folder. Use @reference to replay the three 01 scans.")
+    truth: Truth = Field(default="Unknown", description="True sample for scan 1. Unknown skips accuracy.")
+    session_id_2: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$", description="Optional second scan name.")
+    truth_2: Truth = Field(default="Unknown", description="Ground truth for scan 2.")
+    session_id_3: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$", description="Optional third scan name.")
+    truth_3: Truth = Field(default="Unknown", description="Ground truth for scan 3.")
+
+
+class DataRequest(PureComparisonRequest):
+    @model_validator(mode="before")
+    @classmethod
+    def default_grids(cls, data):
+        return {} if data is None else data
+
+
+class DataLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    data_id: str = Field(pattern="^[a-f0-9]{32}$", description="Connect data_id from the preceding ML node.")
+
+
+class TrainModelsRequest(DataLink):
+    mode: Literal["Review", "Retrain"] = Field(
+        default="Review", description="Retrain saves a separate V2.2 candidate. Baselines stay fixed.")
+    advanced: str = Field(default="", max_length=2048, description="V2.2 training options")
+
+
+class DataResult(Result):
+    data_id: str
+
+
+class TrainingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["Review", "Retrain"] = Field(
+        default="Review", description="Review verifies V2.2 without training. Retrain saves a separate candidate.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_review(cls, data):
+        return {} if data is None else data
+
+
+class TrainingLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    training_id: str = Field(pattern="^[a-f0-9]{32}$", description="Connect the preceding 07 step.")
+
+
+class TrainingResult(Result):
+    training_id: str
 
 
 class PointPrediction(BaseModel):
@@ -284,11 +336,113 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
     def __init__(self, controller, show_window=None):
         super().__init__()
         self.sessions = controller.data
+        self.folder_schema = None
+        self._training = TrainingRun()
+        self._workflow = Workflow(self.sessions, self._training)
 
     @intersect_status()
     def state(self) -> str:
         """Report environment availability without starting the worker."""
+        if self.folder_schema is not None:
+            from .ml_picker import catalog
+            try:
+                self.folder_schema["x-raman-folders"] = catalog(self.sessions)
+            except OSError:
+                # Directory access must never interrupt broker registration.
+                self.folder_schema.pop("x-raman-folders", None)
         return "Installed" if ML_PYTHON.is_file() else "Missing Machine_Learning environment"
+
+    def _flow(self, action, *args):
+        try:
+            return DataResult(**action(*args))
+        except (ValueError, OSError) as exc:
+            raise IntersectCapabilityError(str(exc)) from None
+
+    @intersect_message()
+    def input_data(self, request: DataRequest) -> DataResult:
+        """Blank uses the 15 training grids. Select up to three folders for analysis only."""
+        return self._flow(self._workflow.inputs, request)
+
+    @intersect_message()
+    def train_models(self, request: TrainModelsRequest) -> DataResult:
+        """Review saved results or fit a separate V2.2 candidate on the 15 grids."""
+        return self._flow(self._workflow.train, request.data_id, request.mode, request.advanced)
+
+    @intersect_message()
+    def analysis_pca_svm(self, request: DataLink) -> DataResult:
+        """V2.2 PCA-SVM on the shared holdout or selected scans."""
+        return self._flow(self._workflow.evaluate, request.data_id, "analysis_pca_svm")
+
+    @intersect_message()
+    def analysis_cnn(self, request: DataLink) -> DataResult:
+        """V2.2 CNN on the shared holdout or selected scans."""
+        return self._flow(self._workflow.evaluate, request.data_id, "analysis_cnn")
+
+    @intersect_message()
+    def analysis_transformer(self, request: DataLink) -> DataResult:
+        """V2.2 Transformer on the shared holdout or selected scans."""
+        return self._flow(self._workflow.evaluate, request.data_id, "analysis_transformer")
+
+    @intersect_message()
+    def baseline_svm(self, request: DataLink) -> DataResult:
+        """Pure baseline PCA-SVM on the shared holdout or selected scans."""
+        return self._flow(self._workflow.evaluate, request.data_id, "baseline_svm")
+
+    @intersect_message()
+    def baseline_deepcnn(self, request: DataLink) -> DataResult:
+        """Pure baseline DeepCNN on the shared holdout or selected scans."""
+        return self._flow(self._workflow.evaluate, request.data_id, "baseline_deepcnn")
+
+    @intersect_message()
+    def baseline_transformer(self, request: DataLink) -> DataResult:
+        """Pure baseline RamanFormer on the shared holdout or selected scans."""
+        return self._flow(self._workflow.evaluate, request.data_id, "baseline_transformer")
+
+    def _step(self, operation, request):
+        try:
+            return TrainingResult(**self._training.advance(operation, **request.model_dump()))
+        except ValueError as exc:
+            raise IntersectCapabilityError(str(exc)) from None
+
+    @intersect_message()
+    def training_data(self, request: TrainingRequest) -> TrainingResult:
+        """Review saved V2.2 data or opt into training a new candidate using the same 15 grids."""
+        return self._step("training_data", request)
+
+    @intersect_message()
+    def prepare_spectra(self, request: TrainingLink) -> TrainingResult:
+        """Pair darks, check the detector, remove baseline, align and scale all 6,000 spectra."""
+        return self._step("prepare_spectra", request)
+
+    @intersect_message()
+    def split_grids(self, request: TrainingLink) -> TrainingResult:
+        """Check whole-grid train, validation and test groups and verify the source fingerprints."""
+        return self._step("split_grids", request)
+
+    @intersect_message()
+    def fit_pca_svm(self, request: TrainingLink) -> TrainingResult:
+        """Review or fit the PCA-SVM and calibrate water QC on the training grids."""
+        return self._step("fit_pca_svm", request)
+
+    @intersect_message()
+    def fit_cnn(self, request: TrainingLink) -> TrainingResult:
+        """Review or train the CNN on the same spectra, then select an epoch by validation."""
+        return self._step("fit_cnn", request)
+
+    @intersect_message()
+    def fit_transformer(self, request: TrainingLink) -> TrainingResult:
+        """Review or train the Transformer on the same spectra and validation groups."""
+        return self._step("fit_transformer", request)
+
+    @intersect_message()
+    def test_holdout(self, request: TrainingLink) -> TrainingResult:
+        """Evaluate the three models and review decisions on the fixed retrospective holdout."""
+        return self._step("test_holdout", request)
+
+    @intersect_message()
+    def refit_all(self, request: TrainingLink) -> TrainingResult:
+        """Verify the original 6,000-point refit or train a separate candidate. Never deploy."""
+        return self._step("refit_all", request)
 
     def _predict(self, model, request):
         try:
@@ -329,9 +483,18 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
 
     @intersect_message()
     def pure_compare(self, request: PureComparisonRequest) -> ComparisonResult:
-        """Compare PCA-SVM, CNN and Transformer. Save pointwise High 300 ms results locally."""
+        """Compare three V2.2 models on up to three calibrated High 300 ms scans."""
         try:
-            return ComparisonResult(**ml_pure.compare(self.sessions, request.session_id))
+            sid = request.session_id
+            if sid == ml_pure.REFERENCE:
+                if (request.session_id_2 or request.session_id_3 or
+                        any(v != "Unknown" for v in (request.truth, request.truth_2, request.truth_3))):
+                    raise ValueError("For the 01 replay, clear the other folders and leave truth as Unknown.")
+                entries = None
+            else:
+                entries = [(sid, request.truth), (request.session_id_2, request.truth_2),
+                           (request.session_id_3, request.truth_3)]
+            return ComparisonResult(**ml_pure.compare(self.sessions, sid, entries=entries))
         except ValueError as exc:
             raise IntersectCapabilityError(str(exc)) from None
 
@@ -410,8 +573,18 @@ def serve(control, stop, notify, show_window=None):
         try:
             notify("Connecting")
             for cls, hierarchy in SERVICES.items():
-                config = IntersectServiceConfig(hierarchy=hierarchy, brokers=[broker()], status_interval=60.0)
-                instance = IntersectService([cls(control, show_window)], config)
+                config = IntersectServiceConfig(hierarchy=hierarchy, brokers=[broker()],
+                                                status_interval=30.0 if cls is MachineLearning else 60.0)
+                implementation = cls(control, show_window)
+                instance = IntersectService([implementation], config)
+                if cls is MachineLearning:
+                    # In the installed SDK, startup and polling serialize this dictionary
+                    # immediately after state(). Keep mutable data out of the request schema.
+                    doc = getattr(instance, "_schema", None)
+                    if isinstance(doc, dict):
+                        info = doc.get("capabilities", {}).get("Machine_Learning")
+                        if isinstance(info, dict):
+                            implementation.folder_schema = info
                 services.append(instance)
                 instance.startup()
                 if not instance.is_connected():

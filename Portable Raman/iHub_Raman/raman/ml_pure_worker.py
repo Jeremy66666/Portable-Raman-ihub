@@ -87,11 +87,14 @@ def infer(model, batches):
             if logits.shape != (len(x), len(LABELS)) or not torch.isfinite(logits).all():
                 raise ValueError("Invalid network output")
             raw_predictions[name] = logits.argmax(1).numpy()
-        audit = qc.screen(x, obs, pack, raw_predictions, errors)
+        audit = qc.screen(x, obs, pack, raw_predictions, errors,
+                          report_individual=model == "pure_compare")
         for i, (j, decision) in enumerate(zip(indices, audit, strict=True)):
             labels = {k: LABELS[int(raw_predictions[k][i])] for k in names}
             review = decision["screening"]
             results[j] = dict(reason="" if review == "PASS" else review, labels=labels)
+            if model == "pure_compare":
+                results[j]["individual"] = decision["individual"]
     return dict(version=VERSION, rows=results)
 
 

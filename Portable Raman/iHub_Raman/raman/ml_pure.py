@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import machine_learning as ml
+from .ml_benchmark import benchmark
 from .capabilities import PURE_COMPARE
 from .session_names import valid_session
 from .transfer import _link
@@ -16,6 +17,8 @@ MODELS = ("pca_svm", "cnn", "transformer")
 DISPLAY = dict(zip(MODELS, ("PCA-SVM", "CNN", "Transformer")))
 ALIASES = {k + suffix: k for k in MODELS for suffix in ("", "_v2")}
 REFERENCE = "@reference"
+TITLES = dict(zip(LABELS, ("R6G", "MB", "DI Water")))
+TRUTHS = {**{k: k for k in LABELS}, **{v: k for k, v in TITLES.items()}, "Unknown": "", "": ""}
 # Keep Campaign 06's quick, three-grid reference option. All 15 scans were used in the refit.
 PREFIXES = ("R6G", "MB", "DI_Water")
 TRAINING_GRIDS = tuple(
@@ -52,34 +55,69 @@ def select(root, sid):
     return matches[0]
 
 
-def _analyze(root, sid, model):
+def selection(root, entries):
+    """Validate one to three unique local session names. Never infer test labels from names."""
+    if not isinstance(entries, (tuple, list)) or not 1 <= len(entries) <= 3:
+        raise ValueError("Choose one to three scan folders.")
+    pairs, seen = [], set()
+    for pair in entries:
+        if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+            raise ValueError("Expected a scan name and ground truth.")
+        sid, truth = pair
+        if not isinstance(sid, str) or not isinstance(truth, str) or truth not in TRUTHS:
+            raise ValueError("Choose R6G, MB, DI Water or Unknown for each scan.")
+        label = TRUTHS[truth]
+        if not sid:
+            if label:
+                raise ValueError("A labeled row needs a folder.")
+            continue
+        if sid.casefold() in seen:
+            raise ValueError("Choose each scan only once.")
+        seen.add(sid.casefold())
+        try:
+            folder = select(root, sid)
+        except OSError as exc:
+            raise ValueError("Cannot read the scan folder.") from exc
+        if sid in TRAINING_GRIDS and label and label != LABELS[TRAINING_GRIDS.index(sid) % len(LABELS)]:
+            raise ValueError(f"{sid} has a different training label. Check ground truth.")
+        pairs.append((folder.name, label))
+    if not pairs:
+        raise ValueError("Select at least one completed scan.")
+    return pairs
+
+
+def _analyze(root, sid, model, *, selected=None):
     names = MODELS if model == PURE_COMPARE else (model,)
     reference = model == PURE_COMPARE and sid == REFERENCE
     batches, groups = [], []
-    for index, scan in enumerate(GRIDS if reference else (sid,)):
+    entries = list(zip(GRIDS, LABELS)) if reference else (selected or [(sid, "")])
+    for index, (scan, truth) in enumerate(entries):
         folder = select(root, scan)
-        frames = ml.read_frames(folder.parent, scan, v2=True)
+        try:
+            frames = ml.read_frames(folder.parent, scan, v2=True)
+        except ValueError as exc:
+            raise ValueError(f"{scan}: {exc}") from exc
         if reference and (folder.parent != root.parent / "Data_Base" / LABELS[index]
                           or len(frames["points"]) != 400):
             raise ValueError("The three original 400-point reference grids are required.")
         if not frames["calibrated"] or any(p["power"] != "HIGH" or p["integration_ms"] != 300
                                            for p in frames["metadata"]):
-            raise ValueError("This release requires a calibrated High 300 ms scan with a matching dark.")
+            raise ValueError(f"{scan}: Requires a calibrated High 300 ms scan with a matching dark.")
         # Keep IDs, labels and positions out of the classifier input.
         batches.extend(ml.inference_batches(frames))
-        groups.append((scan, frames))
+        groups.append((scan, frames, truth))
     data = ml._run_worker(model, batches, WORKER)
     if (not isinstance(data, dict) or data.get("version") != VERSION
             or not isinstance(data.get("rows"), list)
-            or len(data["rows"]) != sum(len(f["points"]) for _, f in groups)):
+            or len(data["rows"]) != sum(len(f["points"]) for _, f, _ in groups)):
         raise ValueError("Incorrect model version or point count.")
     results = iter(data["rows"])
     rows, lines = [], [f"{VERSION} | High 300 ms | pure samples only | trained on {TRAINING_POINTS:,} spectra"]
     lines.append("V2.2 screening requires all three models to agree and the sample to pass spectral checks.")
-    if reference or sid in TRAINING_GRIDS:
-        replay_count = sum(len(f["points"]) for _, f in groups)
+    replay_count = sum(len(f["points"]) for scan, f, _ in groups if scan in TRAINING_GRIDS)
+    if replay_count:
         lines.append(f"Training data replay ({replay_count:,} spectra). No independent accuracy estimate.")
-    for scan, frames in groups:
+    for scan, frames, truth in groups:
         counts = {n: [0, 0, 0] for n in names}
         review = 0
         for meta in frames["metadata"]:
@@ -96,15 +134,29 @@ def _analyze(root, sid, model):
                           z_mm=pos.get("Z"), version=VERSION, power=meta["power"],
                           integration_ms=meta["integration_ms"], offset_cm_1=frames["calibration_offset"],
                           screening=reason or "PASS")
+            if model == PURE_COMPARE:
+                record["source"] = "Training replay" if scan in TRAINING_GRIDS else "Other scans"
+                record["ground_truth"] = truth
+                individual = row.get("individual")
+                if not labels or len(set(labels.values())) == 1:
+                    individual = {m: reason or "PASS" for m in names}
+                if (not isinstance(individual, dict) or set(individual) != set(names)
+                        or not all(isinstance(v, str) and v for v in individual.values())
+                        or (len(set(labels.values())) > 1 and not reason)):
+                    raise ValueError("Invalid per-model screening results.")
             for n in names:
                 if not reason:
                     counts[n][LABELS.index(labels[n])] += 1
                 record[n] = labels.get(n, "")
                 record[n + "_screened"] = "REVIEW" if reason else labels[n]
+                if model == PURE_COMPARE:
+                    record[n + "_qc"] = individual[n]
+                    record[n + "_correct"] = int(labels[n] == truth) if truth and labels else ""
             rows.append(record)
-        lines.append(f"{scan}\n{len(frames['points'])} points | {review} review | counts R6G / MB / DI Water")
-        for n in names:
-            lines.append(f"{DISPLAY[n]}  " + " / ".join(map(str, counts[n])))
+        if model != PURE_COMPARE:
+            lines.append(f"{scan}\n{len(frames['points'])} points | {review} review | counts R6G / MB / DI Water")
+            for n in names:
+                lines.append(f"{DISPLAY[n]}  " + " / ".join(map(str, counts[n])))
     return rows, lines
 
 
@@ -119,21 +171,30 @@ def predict(model, root, sid):
     return dict(model=model, session_id=sid, targets=list(LABELS), points=points, message="\n".join(lines))
 
 
-def compare(root, sid):
-    rows, lines = _analyze(root, sid, PURE_COMPARE)
+def compare(root, sid, *, entries=None):
+    if sid == REFERENCE and entries is None:
+        selected = None
+    else:
+        selected = selection(root, [(sid, "")] if entries is None else entries)
+        sid = selected[0][0] if len(selected) == 1 else "@batch"
+    rows, lines = _analyze(root, sid, PURE_COMPARE, selected=selected)
+    summary, report = benchmark(rows, DISPLAY, TITLES)
+    lines.extend(report)
     folder = root.parent / "Machine_Learning" / "comparisons"
     filename = "pure_" + datetime.now().strftime("%Y%m%d_%H%M%S_") + uuid4().hex[:8] + ".csv"
     path = folder / filename
+    metrics = path.with_name(path.stem + "_summary.csv")
     try:
         _safe_dir(folder.parent)
         folder.mkdir(exist_ok=True)
         _safe_dir(folder)
-        with path.open("x", encoding="utf-8-sig", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-            writer.writeheader()
-            writer.writerows(rows)
+        for target, records in ((path, rows), (metrics, summary)):
+            with target.open("x", encoding="utf-8-sig", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(records[0]))
+                writer.writeheader()
+                writer.writerows(records)
     except OSError as exc:
         raise ValueError("Could not save the local comparison CSV.") from exc
-    lines.append(f"CSV on the Raman PC: {path}")
+    lines.extend([f"Summary CSV: {metrics}", f"CSV on the Raman PC: {path}"])
     return dict(session_id=sid, point_count=len(rows), rejected=sum(r["screening"] != "PASS" for r in rows),
                 report_file=path.relative_to(root.parent).as_posix(), message="\n".join(lines))

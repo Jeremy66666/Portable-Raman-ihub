@@ -29,7 +29,7 @@ class PureTests(unittest.TestCase):
         self.worker = self.enterContext(patch.object(pure.ml, "_run_worker"))
 
     def response(self, names):
-        labels = {n: pure.LABELS[i] for i, n in enumerate(names)}
+        labels = {n: pure.LABELS[0] for n in names}
         return dict(version=pure.VERSION, rows=[dict(reason="", labels=labels),
                                                 dict(reason="outside support", labels=labels)])
 
@@ -53,9 +53,11 @@ class PureTests(unittest.TestCase):
         self.assertFalse(list((self.root / self.sid).iterdir()))
         with (self.base / out.report_file).open(encoding="utf-8-sig") as f:
             a, b = csv.DictReader(f)
-        self.assertEqual(a["transformer_screened"], "DI_Water")
+        self.assertEqual(a["transformer_screened"], "R6G")
         self.assertEqual(b["cnn_screened"], "REVIEW")
-        self.assertEqual(b["cnn"], "Methylene_Blue")
+        self.assertEqual(b["cnn"], "R6G")
+        self.assertEqual(b["ground_truth"], "")
+        self.assertIn("Accuracy N/A", out.message)
         self.worker.reset_mock()
         for power, ms, cal in [("LOW", 300, True), ("HIGH", 100, True), ("HIGH", 300, False)]:
             self.data["metadata"][0].update(power=power, integration_ms=ms)
@@ -88,7 +90,88 @@ class PureTests(unittest.TestCase):
         group, = doc["task_groups"]
         action, text = group["tasks"]
         self.assertEqual(action["operation_id"], "pure_compare")
-        self.assertEqual(action["manual_input_values"], {"session_id": "@reference"})
+        self.assertEqual(action["manual_input_values"], {"session_id": ""})
         self.assertEqual(text["task_dependencies"], [action["id"]])
         mapping = text["manual_input_values"]["__visualization_config"]["input_mappings"]["text"]
         self.assertEqual(mapping, {"sourceNodeId": action["id"], "sourcePath": "message"})
+
+    def test_manual_batch_and_per_model_diagnostics(self):
+        for sid in ("blue", "water"):
+            (self.root / sid).mkdir()
+        data = []
+        for label in pure.LABELS:
+            data.extend([dict(reason="", labels=dict.fromkeys(pure.MODELS, label)) for _ in range(2)])
+        data[2] = dict(reason="model disagreement", labels=dict(
+            pca_svm="DI_Water", cnn="Methylene_Blue", transformer="Methylene_Blue"),
+            individual=dict(pca_svm="span_counts", cnn="PASS", transformer="PASS"))
+        data[4] = dict(reason="ADC saturation", labels={})
+        self.worker.return_value = dict(version=pure.VERSION, rows=data)
+        out = self.app.pure_compare(PureComparisonRequest(
+            session_id=self.sid, truth="R6G", session_id_2="blue", truth_2="MB",
+            session_id_3="water", truth_3="DI Water"))
+        self.assertEqual((out.point_count, out.rejected), (6, 2))
+        self.worker.assert_called_once()
+        self.assertEqual(len(self.worker.call_args.args[1]), 3)
+        for batch in self.worker.call_args.args[1]:
+            self.assertEqual(set(batch), {"shift_cm_1", "points", "dark"})
+        point_file = self.base / out.report_file
+        with point_file.open(encoding="utf-8-sig") as f:
+            raw = list(csv.DictReader(f))
+        self.assertEqual(raw[2]["cnn_screened"], "REVIEW")
+        self.assertEqual(raw[2]["cnn_qc"], "PASS")
+        self.assertEqual(raw[2]["ground_truth"], "Methylene_Blue")
+        self.assertEqual(raw[4]["cnn_correct"], "")
+        with point_file.with_name(point_file.stem + "_summary.csv").open(encoding="utf-8-sig") as f:
+            metrics = list(csv.DictReader(f))
+        self.assertEqual(len(metrics), 12)
+        self.assertEqual([r["raw_accuracy_pct"] for r in metrics[:3]], ["80.0","100.0","100.0"])
+        self.assertEqual([r["model_qc_rejected"] for r in metrics[:3]], ["2","1","1"])
+        self.assertEqual(metrics[0]["joint_rejected"], "2")
+
+    def test_inline_folder_catalog(self):
+        from hashlib import sha256
+        from raman.ml_picker import catalog
+        import json
+        folder = self.root / self.sid
+        marker = dict(status="COMPLETED", simulated=False, session_id=self.sid,
+                      laser="HIGH", plan={"integration_ms":300}, calibration={"offset":1})
+        (folder/"completion.json").write_text(json.dumps(marker))
+        (folder/"dark.json").write_text("{}")
+        digest = sha256((folder / "completion.json").read_bytes()).hexdigest()
+        self.assertEqual(catalog(self.root), {"sessions": [self.sid], "database": [],
+                                              "completion_sha256": {self.sid: digest}})
+        other = self.base / "Data_Base" / "R6G" / self.sid
+        other.mkdir(parents=True)
+        self.assertEqual(catalog(self.root)["completion_sha256"], {})
+        other.rmdir()
+        (folder/"incomplete.json").write_text("{}")
+        self.assertEqual(catalog(self.root)["sessions"], [])
+        self.assertEqual(catalog(self.root)["completion_sha256"], {})
+        (folder/"incomplete.json").unlink()
+        marker["plan"]["integration_ms"]=100
+        (folder/"completion.json").write_text(json.dumps(marker))
+        self.assertEqual(catalog(self.root)["sessions"], [])
+        self.assertEqual(catalog(self.root)["completion_sha256"], {})
+        with self.assertRaises(ValidationError):
+            PureComparisonRequest(session_id="@browse")
+        self.worker.assert_not_called()
+
+    def test_reject_duplicates_outside_and_bad_truth(self):
+        for entries in ([(self.sid,"MB"),(self.sid,"R6G")], [("../files","")],
+                        [(self.sid,"")]*4, [("","MB")], [(self.sid,"BAD")]):
+            with self.assertRaises(ValueError):
+                pure.selection(self.root,entries)
+        with self.assertRaises(ValidationError):
+            PureComparisonRequest(session_id=self.sid,session_id_2="../files")
+        with self.assertRaises(IntersectCapabilityError):
+            self.app.pure_compare(PureComparisonRequest(session_id="@reference", truth="MB"))
+        self.worker.assert_not_called()
+
+    def test_mixed_replay_and_new_are_not_pooled(self):
+        (self.root/pure.GRIDS[0]).mkdir()
+        self.worker.return_value = dict(version=pure.VERSION,rows=self.response(pure.MODELS)["rows"]*2)
+        result = self.app.pure_compare(PureComparisonRequest(
+            session_id=pure.GRIDS[0], truth="R6G", session_id_2=self.sid, truth_2="MB"))
+        self.assertIn("Training replay | 2 spectra",result.message)
+        self.assertIn("Other scans | 2 spectra",result.message)
+        self.assertNotIn("Accuracy 2/4",result.message)
