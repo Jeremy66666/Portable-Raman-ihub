@@ -65,9 +65,9 @@ def preprocess(folder):
     frames = reader.read_frames(folder.parent, folder.name, v2=True)
     check(frames["calibrated"], f"{folder.name} needs a saved calibration")
     aligned, metadata = [], []
-    for raw, p in zip(frames["points"], frames["metadata"], strict=True):
+    for raw, dark, p in reader.paired_points(frames):
         check(p["power"] == "HIGH" and p["integration_ms"] == 300, "Expected High at 300 ms")
-        a, reason = v2.correct(raw, frames["dark"])
+        a, reason = v2.correct(raw, dark)
         check(a is not None, f"{folder.name} point {p['xy_index']} failed QC: {reason}")
         aligned.append(a)
         xyz = p["position_mm"]

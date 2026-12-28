@@ -21,18 +21,20 @@ def read_frames(root, session_id, *, v2=False):
         raise ValueError("Enter a completed session_id or connect Auto Focus or Globus Transfer.")
     folder = root / session_id
 
-    def read_frame(name):
+    def read_frame(name, expected_session=session_id):
         path = folder / name
         _regular(path)
         frame = json.loads(path.read_bytes())
         counts = frame["counts"]
-        if (frame["session_id"] != session_id or frame["simulated"] is not False
+        if (frame["session_id"] != expected_session or frame["simulated"] is not False
                 or not isinstance(counts, list) or len(counts) != 2048
                 or any(type(v) is not int or not 0 <= v <= 65535 for v in counts)):
             raise ValueError("Invalid detector frame")
         return frame
 
     try:
+        if root.parent.name == "Data_Base" and (folder / "dark_2.json").is_file():
+            return _curated_frames(folder, read_frame, v2)
         _, _, _, record = _measurement(folder)
         count = record["point_count"]
         if type(count) is not int or not 1 <= count <= 400:
@@ -56,6 +58,90 @@ def read_frames(root, session_id, *, v2=False):
     if not v2:
         return frames
     return _v2_session(record, dark, frames)
+
+
+def _curated_frames(folder, read_frame, v2):
+    """Read an offline collection. File numbers are training slots, not acquisition coordinates."""
+    import hashlib
+    from .transfer import _link
+
+    def checked(ok):
+        if not ok:
+            raise ValueError("Inconsistent paired R6G measurement")
+
+    def local_json(name):
+        path = folder / name
+        _regular(path)
+        return json.loads(path.read_bytes())
+
+    checked(not _link(folder) and not _link(folder.parent))
+    data = local_json("completion.json")
+    checked(data["status"] == "DATASET" and data["dataset_type"] == "paired_raman_v1"
+            and data["session_id"] == folder.name and data["point_count"] == 400
+            and data["simulated"] is False and len(data["points"]) == 400)
+    runs = data["acquisitions"]
+    checked(len(runs) == 2 and runs[0]["session_id"] == folder.name
+            and runs[1]["session_id"] != folder.name)
+    darks = []
+    for i, (info, filename) in enumerate(zip(runs, ("dark.json", "dark_2.json"), strict=True)):
+        checked(info["status"] == "COMPLETED" and info["simulated"] is False
+                and info["illumination"]["off_verified"] is True
+                and info["illumination"]["session_id"] == info["session_id"]
+                and info["plan"]["power"] == "HIGH" and info["plan"]["integration_ms"] == 300)
+        dark = read_frame(filename, info["session_id"])
+        checked(dark["integration_ms"] == 300 and dark["laser"] == "OFF"
+                and dark["calibration"] == info["calibration"] == runs[0]["calibration"]
+                and hashlib.sha256((folder / filename).read_bytes()).hexdigest() == data["dark_sha256"][i])
+        darks.append(dark)
+    checked(darks[0]["shift_cm_1"] == darks[1]["shift_cm_1"])
+    points, refs, seen = [], [], set()
+    for slot, source in enumerate(data["points"], 1):
+        which = source["acquisition"]
+        checked(type(which) is int and which in (0, 1))
+        run = runs[which]
+        number = source["point"]
+        filename = f"point_{slot:04d}.json"
+        point = read_frame(filename, run["session_id"])
+        checked(hashlib.sha256((folder / filename).read_bytes()).hexdigest() == source["sha256"]
+                and type(number) is int and 1 <= number <= run["point_count"]
+                and (which, number) not in seen and point["phase"] == "point"
+                and point["xy_index"] == point["stream_frame"] == number
+                and point["integration_ms"] == 300 and point["power"] == "HIGH"
+                and (which == 1) == (slot in runs[0]["saturated_points"])
+                and (which == 1 or slot == number) and max(point["counts"]) < 65535)
+        seen.add((which, number))
+        points.append(point)
+        refs.append(which)
+    if not v2:
+        return [[v - d for v, d in zip(p["counts"], darks[r]["counts"], strict=True)]
+                for p, r in zip(points, refs, strict=True)]
+    result = _v2_session(runs[0], darks[0], points)
+    # Never silently hand a single dark to a legacy caller on a multi-run collection.
+    result.update(dark=None, darks=[d["counts"] for d in darks], dark_indices=refs)
+    for slot, (meta, point) in enumerate(zip(result["metadata"], points, strict=True), 1):
+        meta.update(xy_index=slot, source_point=point["xy_index"], source_session=point["session_id"])
+    return result
+
+
+def paired_points(frames):
+    """Yield each raw frame with the dark from its actual acquisition, in slot order."""
+    indices = frames.get("dark_indices")
+    for i, raw in enumerate(frames["points"]):
+        dark = frames["dark"] if indices is None else frames["darks"][indices[i]]
+        yield raw, dark, frames["metadata"][i]
+
+
+def inference_batches(frames):
+    """Keep the existing worker protocol, splitting at changes of dark reference."""
+    batch = None
+    for raw, dark, _ in paired_points(frames):
+        if batch is None or dark is not batch["dark"]:
+            if batch is not None:
+                yield batch
+            batch = dict(shift_cm_1=frames["shift_cm_1"], dark=dark, points=[])
+        batch["points"].append(raw)
+    if batch is not None:
+        yield batch
 
 
 def _v2_session(record, dark, frames):

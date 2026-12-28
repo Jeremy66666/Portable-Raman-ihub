@@ -59,7 +59,7 @@ def _analyze(root, sid, model):
                                            for p in frames["metadata"]):
             raise ValueError("This release requires a calibrated High 300 ms scan with a matching dark.")
         # Keep IDs, labels and positions out of the classifier input.
-        batches.append({k: frames[k] for k in ("shift_cm_1", "dark", "points")})
+        batches.extend(ml.inference_batches(frames))
         groups.append((scan, frames))
     data = ml._run_worker(model, batches, WORKER)
     if (not isinstance(data, dict) or data.get("version") != VERSION
