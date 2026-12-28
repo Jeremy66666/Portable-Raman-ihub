@@ -1,0 +1,7 @@
+# Private workstation records and exported measurements
+/runs/
+/ihub_reference.json
+/ihub_reference.new
+/*.csv
+/*.ipynb
+/*.log

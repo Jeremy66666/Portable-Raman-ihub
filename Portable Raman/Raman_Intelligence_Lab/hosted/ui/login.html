@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="referrer" content="same-origin">
+  <title>Sign in · Raman Intelligence Lab</title>
+  <style>
+    :root {
+      font: 400 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #242c33;
+      background: #fff;
+      --blue: #176fa1;
+      --line: #d6dfe5;
+      --muted: #536372;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; min-height: 100svh; display: flex; flex-direction: column; }
+    header, .brand, .privacy { display: flex; align-items: center; gap: 9px; }
+    header { min-height: 58px; padding: 10px clamp(16px,1.8vw,34px); justify-content: space-between; border-bottom: 1px solid var(--line); }
+    .brand { font-size: 1.27rem; font-weight: 500; letter-spacing: -.38px; }
+    .brand svg { color: #23384a; flex: none; }
+    .privacy { color: var(--muted); font-size: .9rem; white-space: nowrap; gap: 7px; }
+    main { display: grid; flex: 1; align-items: center; padding: clamp(40px,8vh,96px) 5vw max(58px,13vh); }
+    form { width: 100%; max-width: 392px; margin: 0 auto; min-width: 0; }
+    h1 { color: #23384a; font-size: 1.875rem; line-height: 1.25; font-weight: 550; letter-spacing: -.6px; margin: 0; }
+    p { margin: 6px 0 26px; color: var(--muted); }
+    label { display: block; margin-bottom: 6px; font-weight: 500; }
+    input, button {
+      display: block; width: 100%; min-height: 44px; font: inherit;
+      border: 1px solid #92a6b5; border-radius: 4px; background: #fff; padding: 9px 12px;
+      color: inherit;
+    }
+    input { margin: 0 0 18px; }
+    input:hover { border-color: #59778e; }
+    button { cursor: pointer; font-weight: 550; margin-top: 26px; color: white; background: var(--blue); border-color: var(--blue); }
+    button:hover { background: #075b8b; border-color: #075b8b; }
+    button:active { background: #03496f; }
+    input:focus, button:focus-visible { outline: 2px solid #1075ac; outline-offset: 3px; }
+    [role="alert"] { font-size: .94rem; color: #8a271e; background: #fff5f4; border-left: 3px solid #ab372a; padding: 10px 12px; margin: 0 0 20px; overflow-wrap: anywhere; }
+    [role="alert"]:empty { display: none; }
+    [role="alert"] p { margin: 0; color: inherit; }
+    @media (max-width: 760px) {
+      main { padding: 26px 6vw 48px; }
+      h1 { font-size: 1.65rem; }
+      .brand { font-size: 1.07rem; gap: 6px; }
+      .brand svg { width: 27px; }
+      .privacy span { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="31" height="31" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 33h7l3-10 4 10 5-26 4 26 4-16 4 16h7" stroke-width="2.4"/>
+        <path d="M5 12h7m-3.5-3.5v7M34 8h5m-2.5-2.5v5" stroke-width="2.2"/>
+      </svg>
+      Raman Intelligence Lab
+    </div>
+    <div class="privacy">
+      <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-linecap="round" fill="none" stroke-width="1.8" aria-hidden="true">
+        <rect x="4.5" y="10" width="15" height="11" rx="2"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3M12 14.5v2"/>
+      </svg>
+      <span>Restricted access</span>
+    </div>
+  </header>
+  <main>
+    <form action="/login" method="post" aria-labelledby="title">
+      <h1 id="title">Sign in</h1>
+      <p>Use your lab account to view the archive.</p>
+      <div role="alert"><!--ERROR--></div>
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
+    </form>
+  </main>
+</body>
+</html>

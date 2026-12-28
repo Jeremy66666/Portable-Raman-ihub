@@ -1,0 +1,10 @@
+/dist/
+/node_modules/
+.env*
+.dev.vars*
+/.openai/hosting.json
+/private-export/
+/data/
+/records/
+*.bin
+*.tar.gz

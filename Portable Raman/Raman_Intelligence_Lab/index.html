@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Raman Intelligence Lab</title><link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/lab.css">
+<script defer src="/plots.js"></script><script defer src="/pages.js"></script><script defer src="/lab.js"></script>
+</head>
+<body>
+<div class="shell">
+ <header id="chrome">
+  <a href="#spectrum" class="brand"><img src="/icon.svg" width="31" height="31" alt="">Raman Intelligence Lab</a>
+  <nav aria-label="Lab tools" id="nav"></nav>
+  <div class="right">
+   <span id="database"></span>
+   <span class="version" title="Model release">V2.2</span>
+   <button data-act="open-runs" class="flat" id="jobs" aria-label="View runs"><span id="engine"><i class="dot"></i>Connecting</span></button>
+  </div>
+ </header>
+ <main id="main"><div class="busy">Opening measured spectra…</div></main>
+</div>
+<dialog id="modal" aria-labelledby="dialog-heading"></dialog>
+<div id="toast" role="status"></div>
+</body></html>
