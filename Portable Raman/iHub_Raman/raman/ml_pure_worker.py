@@ -8,14 +8,14 @@ import sys
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from raman import ml_v2 as v2, neural_v2_models as networks
-from raman.ml_pure import LABELS, MODELS, VERSION
+from raman import ml_v2 as v2, neural_v2_models as networks, ml_pure_qc as qc
+from raman.ml_pure import LABELS, MODELS, TRAINING_POINTS, VERSION
 import joblib
 import numpy as np
 import torch
 
-FOLDER = v2.ml_infer.MODELS / "pure_300ms_20261227"
-MANIFEST = "d950e5d1bdc48c83102ef2fd96fc6bcc26f9217517f010d14b74bcdf649eb2c1"
+FOLDER = v2.ml_infer.MODELS / "pure_300ms_v2_2_20261228"
+MANIFEST = "89a87cc8a3ea0a23204f2621797ccc88c91e89a084889fc6190e039bab6ba482"
 
 
 def verified(name, digest):
@@ -25,23 +25,25 @@ def verified(name, digest):
     return io.BytesIO(data)
 
 
-def load_models(names):
+def load_models():
     doc = json.load(verified("manifest.json", MANIFEST))
-    if (doc["version"] != VERSION or tuple(doc["labels"]) != LABELS or
-            doc["training_points"] != 1200 or doc["grid_cm_1"] != [330, 3200, 2]
+    if (VERSION != qc.VERSION or LABELS != qc.LABELS or MODELS != qc.MODELS
+            or doc["version"] != VERSION or tuple(doc["labels"]) != LABELS or
+            doc["training_points"] != TRAINING_POINTS or doc["grid_cm_1"] != [330, 3200, 2]
             or doc["normalization"] != "per-spectrum minmax"):
         raise ValueError("Incompatible model release")
     hashes = doc["sha256"]
-    # The shared review gate uses PCA even when only a neural model was requested.
+    # A single-model endpoint still needs all three votes for V2.2 screening.
     pack = joblib.load(verified("pca_svm.joblib", hashes["pca_svm.joblib"]))
     if (pack["version"] != VERSION or tuple(pack["labels"]) != LABELS
+            or pack["water_qc"] != doc["water_qc"]
+            or pack["min_similarity"] != doc["min_similarity"]
+            or pack["recon_limit"] != doc["recon_limit"]
             or not np.array_equal(pack["grid"], v2.GRID)
             or not np.array_equal(pack["classifier"].classes_, np.arange(len(LABELS)))):
         raise ValueError("Incompatible PCA-SVM bundle")
     nets = {}
-    for name in names:
-        if name == "pca_svm":
-            continue
+    for name in MODELS[1:]:
         file = name + ".pt"
         item = torch.load(verified(file, hashes[file]), weights_only=True, map_location="cpu")
         if item["version"] != VERSION or tuple(item["labels"]) != LABELS:
@@ -57,8 +59,8 @@ def infer(model, batches):
     if model not in (*MODELS, "pure_compare"):
         raise ValueError("Unknown classifier")
     names = MODELS if model == "pure_compare" else (model,)
-    pack, nets = load_models(names)
-    results, usable, indices = [], [], []
+    pack, nets = load_models()
+    results, usable, continuum, indices = [], [], [], []
     for batch in batches:
         axis = v2.axis_array(batch["shift_cm_1"])
         for raw in batch["points"]:
@@ -66,26 +68,30 @@ def infer(model, batches):
             if signal is not None:
                 aligned = v2.align([signal], axis)[0]
                 if np.ptp(aligned) > 1e-12:
+                    # Preserve the paired count signal for QC before baseline removal.
+                    paired = np.asarray(raw, dtype=float) - np.asarray(batch["dark"])
+                    continuum.append(v2.align([paired[90:]], axis)[0])
                     indices.append(len(results))
                     usable.append(aligned)
                 else:
                     reason = "flat aligned spectrum"
             results.append(dict(reason=reason, labels={}))
     if usable:
+        obs = qc.observations(usable, continuum)
         x = networks.normalize(usable, "minmax", None)
         features, errors = v2.project(x, pack)
-        reasons = v2.quality(x, errors, pack)
-        raw_predictions = {}
-        if "pca_svm" in names:
-            raw_predictions["pca_svm"] = pack["classifier"].predict(pack["feature_scaler"].transform(features))
+        vectors = pack["feature_scaler"].transform(features)
+        raw_predictions = {"pca_svm": pack["classifier"].predict(vectors)}
         for name, net in nets.items():
             logits = torch.cat([net(batch) for batch in torch.from_numpy(x).split(64)])
             if logits.shape != (len(x), len(LABELS)) or not torch.isfinite(logits).all():
                 raise ValueError("Invalid network output")
             raw_predictions[name] = logits.argmax(1).numpy()
-        for i, j in enumerate(indices):
-            labels = {k: LABELS[int(y[i])] for k, y in raw_predictions.items()}
-            results[j] = dict(reason=reasons[i], labels=labels)
+        audit = qc.screen(x, obs, pack, raw_predictions, errors)
+        for i, (j, decision) in enumerate(zip(indices, audit, strict=True)):
+            labels = {k: LABELS[int(raw_predictions[k][i])] for k in names}
+            review = decision["screening"]
+            results[j] = dict(reason="" if review == "PASS" else review, labels=labels)
     return dict(version=VERSION, rows=results)
 
 

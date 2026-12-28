@@ -10,13 +10,20 @@ from .capabilities import PURE_COMPARE
 from .session_names import valid_session
 from .transfer import _link
 
-VERSION = "pure-300ms-20261227-v1"
+VERSION = "pure-300ms-20261228-v2.2"
 LABELS = ("R6G", "Methylene_Blue", "DI_Water")
 MODELS = ("pca_svm", "cnn", "transformer")
 DISPLAY = dict(zip(MODELS, ("PCA-SVM", "CNN", "Transformer")))
 ALIASES = {k + suffix: k for k in MODELS for suffix in ("", "_v2")}
 REFERENCE = "@reference"
-GRIDS = tuple(f"{p}_Raw_Data_High_300ms_20x20_2026_12_27_01" for p in ("R6G", "MB", "DI_Water"))
+# Keep Campaign 06's quick, three-grid reference option. All 15 scans were used in the refit.
+PREFIXES = ("R6G", "MB", "DI_Water")
+TRAINING_GRIDS = tuple(
+    f"{prefix}_Raw_Data_High_300ms_20x20_2026_12_{28 if prefix == 'DI_Water' and i > 1 else 27}_{i:02}"
+    for i in range(1, 6) for prefix in PREFIXES
+)
+GRIDS = TRAINING_GRIDS[:len(LABELS)]
+TRAINING_POINTS = 400 * len(TRAINING_GRIDS)
 WORKER = Path(__file__).with_name("ml_pure_worker.py")
 
 
@@ -67,9 +74,11 @@ def _analyze(root, sid, model):
             or len(data["rows"]) != sum(len(f["points"]) for _, f in groups)):
         raise ValueError("Incorrect model version or point count.")
     results = iter(data["rows"])
-    rows, lines = [], [f"{VERSION} | High 300 ms | pure samples only"]
-    if reference or sid in GRIDS:
-        lines.append("Training data replay - no independent accuracy estimate.")
+    rows, lines = [], [f"{VERSION} | High 300 ms | pure samples only | trained on {TRAINING_POINTS:,} spectra"]
+    lines.append("V2.2 screening requires all three models to agree and the sample to pass spectral checks.")
+    if reference or sid in TRAINING_GRIDS:
+        replay_count = sum(len(f["points"]) for _, f in groups)
+        lines.append(f"Training data replay ({replay_count:,} spectra). No independent accuracy estimate.")
     for scan, frames in groups:
         counts = {n: [0, 0, 0] for n in names}
         review = 0
