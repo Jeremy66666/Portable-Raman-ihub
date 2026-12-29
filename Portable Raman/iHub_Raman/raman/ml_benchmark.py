@@ -25,7 +25,8 @@ def benchmark(rows, display, titles):
         truth = [r for r in points if r["ground_truth"]]
         passed = [r for r in points if r["screening"] == "PASS"]
         passed_known = [r for r in passed if r["ground_truth"]]
-        # A V2.2 release always has three matching labels.
+        # Joint acceptance requires three matching labels.
+        qc_version = points[0].get("qc_version", "V2.2")
         joint_correct = sum(r["pca_svm"] == r["ground_truth"] for r in passed_known)
         if pooled:
             text.append(f"{sid} | {n:,} spectra | {len(truth):,} labeled")
@@ -42,7 +43,7 @@ def benchmark(rows, display, titles):
             summary.append(dict(
                 scope="pooled" if pooled else "scan", source=points[0]["source"],
                 session="" if pooled else sid, ground_truth="" if pooled else points[0]["ground_truth"],
-                version=points[0]["version"], model=title, total=n, labeled=len(truth),
+                version=points[0]["version"], qc_version=qc_version, model=title, total=n, labeled=len(truth),
                 no_prediction=sum(not r[m] for r in points), scored=len(scored), correct=correct,
                 raw_accuracy_pct=percent(correct, len(scored)), model_qc_rejected=rejected,
                 model_qc_rejection_pct=percent(rejected, n), model_qc_scored=len(qc_scored),
@@ -54,7 +55,7 @@ def benchmark(rows, display, titles):
                 text.append(f"{title}   Accuracy {ratio(correct, len(scored))}   "
                             f"QC rejection {ratio(rejected, n)}")
         if show:
-            text.append(f"V2.2 joint rejection {ratio(n-len(passed), n)}   "
+            text.append(f"{qc_version} joint rejection {ratio(n-len(passed), n)}   "
                         f"Accepted accuracy {ratio(joint_correct, len(passed_known))}")
         if not pooled:
             counts = Counter(r["pca_svm"] for r in passed)

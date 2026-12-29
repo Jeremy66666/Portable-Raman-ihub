@@ -4,13 +4,30 @@ from scipy.ndimage import uniform_filter1d
 from raman import ml_v2
 
 VERSION = "pure-300ms-20261228-v2.2"
+QC_VERSION = "V2.3"
 LABELS = ("R6G", "Methylene_Blue", "DI_Water")
 MODELS = ("pca_svm", "cnn", "transformer")
 BLANK = LABELS.index("DI_Water")
 FEATURES = ("span_counts", "roughness", "band_contrast", "spike_contrast")
 TAIL = .99
-# A minimum broad signal above pixel-scale noise guards against dark-only pairs.
+# Stored in the frozen V2.2 training bundle. Retain for fitting compatibility only.
 MIN_BROAD_SNR = 1.0
+# C15471, High 300 ms. Twice the largest signed contrast (26 counts)
+# across 17 unique training OFF captures in both orders, excluding Test_Data.
+MIN_EDGE_COUNTS = 52.0
+
+
+def edge_contrast(paired, axis):
+    """Station-specific dark check, not a water peak or proof of emission.
+
+    Use raw minus its own dark *before* cropping, baseline removal or scaling.
+    A constant detector offset cancels. The edge never enters model features.
+    """
+    low = (axis >= 120) & (axis < 230)
+    ref = (axis >= 330) & (axis < 620)
+    if low.sum() < 30 or ref.sum() < 80:
+        return None
+    return float(np.median(paired[low]) - np.median(paired[ref]))
 
 
 def observations(aligned, continuum):
@@ -62,15 +79,16 @@ def fit_blank(obs, labels, groups):
                 folds=folds, tail=TAIL, limit=limit, broad_min=MIN_BROAD_SNR)
 
 
-def screen(x, obs, pack, predictions, errors, *, report_individual=False):
+def screen(x, obs, pack, predictions, errors, *, edge_counts, report_individual=False):
     """No true labels, file names, scan IDs or other points enter the decision."""
     gate = pack["water_qc"]
     if (pack["version"] != VERSION or tuple(pack["labels"]) != LABELS
             or tuple(gate["features"]) != FEATURES or set(predictions) != set(MODELS)):
         raise ValueError("Incompatible quality model")
     votes = np.column_stack([predictions[name] for name in MODELS])
+    edges = np.asarray(edge_counts, dtype=np.float64)
     if (votes.shape != (len(x), 3) or not np.isin(votes, range(3)).all()
-            or obs.shape != (len(x), 6) or len(errors) != len(x)):
+            or obs.shape != (len(x), 6) or len(errors) != len(x) or edges.shape != (len(x),)):
         raise ValueError("Invalid input batch")
     z = abs((obs[:, :len(FEATURES)] - np.asarray(gate["center"])) / np.asarray(gate["scale"]))
     coeff = ml_v2.unit_shapes(x) @ pack["references"].T
@@ -86,8 +104,10 @@ def screen(x, obs, pack, predictions, errors, *, report_individual=False):
         if label is None:
             flags.append("model disagreement")
         elif label == BLANK:
-            if obs[i, 4] < gate["broad_min"]:
-                flags.append("no broad signal above noise")
+            if not np.isfinite(edges[i]):
+                flags.append("missing detector edge contrast")
+            elif edges[i] < MIN_EDGE_COUNTS:
+                flags.append("dark-like detector edge contrast")
             flags.extend(k for k, value in zip(FEATURES, z[i], strict=True) if value > gate["limit"])
         else:
             # Keep both dye protections and compare to the predicted dye itself.
@@ -105,7 +125,8 @@ def screen(x, obs, pack, predictions, errors, *, report_individual=False):
                    route=LABELS[label] if unanimous else "disagreement",
                    old_screening=old_reasons[i] or "PASS", similarity=float(coeff[i].max()),
                    reconstruction_error=float(errors[i]), water_score=float(z[i].max()),
-                   water_limit=gate["limit"], broad_snr=float(obs[i, 4]))
+                   water_limit=gate["limit"], broad_snr=float(obs[i, 4]),
+                   edge_contrast_counts=float(edges[i]) if np.isfinite(edges[i]) else None)
         row.update({k: float(v) for k, v in zip(FEATURES, obs[i, :4], strict=True)})
         if report_individual:
             row["individual"] = {name: row["screening"] if unanimous else assess(i, int(vote))

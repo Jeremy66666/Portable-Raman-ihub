@@ -33,7 +33,7 @@ def load_models():
             or doc["normalization"] != "per-spectrum minmax"):
         raise ValueError("Incompatible model release")
     hashes = doc["sha256"]
-    # A single-model endpoint still needs all three votes for V2.2 screening.
+    # A single-model endpoint still needs all three votes for joint screening.
     pack = joblib.load(verified("pca_svm.joblib", hashes["pca_svm.joblib"]))
     if (pack["version"] != VERSION or tuple(pack["labels"]) != LABELS
             or pack["water_qc"] != doc["water_qc"]
@@ -60,7 +60,7 @@ def infer(model, batches):
         raise ValueError("Unknown classifier")
     names = MODELS if model == "pure_compare" else (model,)
     pack, nets = load_models()
-    results, usable, continuum, indices = [], [], [], []
+    results, usable, continuum, indices, edges = [], [], [], [], []
     for batch in batches:
         axis = v2.axis_array(batch["shift_cm_1"])
         for raw in batch["points"]:
@@ -70,6 +70,7 @@ def infer(model, batches):
                 if np.ptp(aligned) > 1e-12:
                     # Preserve the paired count signal for QC before baseline removal.
                     paired = np.asarray(raw, dtype=float) - np.asarray(batch["dark"])
+                    edges.append(qc.edge_contrast(paired, axis))
                     continuum.append(v2.align([paired[90:]], axis)[0])
                     indices.append(len(results))
                     usable.append(aligned)
@@ -87,15 +88,18 @@ def infer(model, batches):
             if logits.shape != (len(x), len(LABELS)) or not torch.isfinite(logits).all():
                 raise ValueError("Invalid network output")
             raw_predictions[name] = logits.argmax(1).numpy()
-        audit = qc.screen(x, obs, pack, raw_predictions, errors,
+        audit = qc.screen(x, obs, pack, raw_predictions, errors, edge_counts=edges,
                           report_individual=model == "pure_compare")
         for i, (j, decision) in enumerate(zip(indices, audit, strict=True)):
             labels = {k: LABELS[int(raw_predictions[k][i])] for k in names}
             review = decision["screening"]
-            results[j] = dict(reason="" if review == "PASS" else review, labels=labels)
+            results[j] = dict(reason="" if review == "PASS" else review, labels=labels,
+                              edge_contrast_counts=decision["edge_contrast_counts"],
+                              broad_snr=decision["broad_snr"])
             if model == "pure_compare":
                 results[j]["individual"] = decision["individual"]
-    return dict(version=VERSION, rows=results)
+    return dict(version=VERSION, qc_version=qc.QC_VERSION,
+                edge_min_counts=qc.MIN_EDGE_COUNTS, rows=results)
 
 
 if __name__ == "__main__":

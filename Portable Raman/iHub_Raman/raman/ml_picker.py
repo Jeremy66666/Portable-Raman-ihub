@@ -1,4 +1,4 @@
-"""Campaign 06 scan names and completion fingerprints. Never read spectra here."""
+"""iHub scan names and completion fingerprints. Never read spectra here."""
 from collections import Counter
 from hashlib import sha256
 import json
@@ -34,14 +34,8 @@ def _completion_hash(child):
 
 def catalog(root):
     """Advertise only unambiguous completed scan names on the local Raman broker."""
-    parents = [root]
-    db = root.parent / "Data_Base"
-    if db.is_dir() and not _link(db):
-        parents.extend(db / label for label in pure.LABELS)
     seen, candidates = Counter(), []
-    for parent in parents:
-        if not parent.is_dir() or _link(parent):
-            continue
+    for source, parent in pure.scan_parents(root):
         for child in parent.iterdir():
             if not valid_session(child.name):
                 continue
@@ -50,12 +44,16 @@ def catalog(root):
                 if not _link(child) and child.is_dir():
                     digest = _completion_hash(child)
                     if digest:
-                        candidates.append((parent != root, -child.stat().st_mtime, child.name, digest))
+                        candidates.append((-child.stat().st_mtime, child.name, source, digest))
             except OSError:
                 continue  # The scan may have been moved while we read the directory.
     result = {"sessions": [], "database": [], "completion_sha256": {}}
-    for stored, _, name, digest in sorted(candidates):
+    for _, name, source, digest in sorted(candidates):
         if seen[name.casefold()] == 1:
-            result["database" if stored else "sessions"].append(name)
+            # Existing iHub clients match Browse and List against these two arrays.
+            # Keep analysis-only folders out of the training database group.
+            result["database" if source == "Data_Base" else "sessions"].append(name)
+            if source == "Test_Data":
+                result.setdefault("test_data", []).append(name)
             result["completion_sha256"][name] = digest
     return result

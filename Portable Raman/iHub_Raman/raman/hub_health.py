@@ -4,10 +4,11 @@ from datetime import datetime, timezone
 from http.client import HTTPConnection, HTTPException
 from http.cookies import SimpleCookie
 import json
+import re
 import time
 
 from .capabilities import CAPABILITIES, RAMAN_SERVICE, TRANSFER_SERVICE, ML_SERVICE
-from .start_services import DOCKER, PROJECT_PATH, _run, local_context
+from .start_services import DOCKER, PROJECT_PATH, STACK, _run, local_context
 
 
 # Pinned to this project's registration, never the shared development broker.
@@ -22,17 +23,36 @@ _EXPECTED = dict(id=BROKER_ID, label="Portable Raman Broker",
                  project_id=PROJECT_PATH.rsplit("/", 1)[1],
                  hostIP="portable-raman-broker", port="5672", protocol="amqp0.9.1",
                  orchestratorUrl="http://portable-raman-orchestrator:8000")
+_SHARED_URL = "http://ihub-campaign-orchestrator:8000"
+
+
+def _orchestrator_key():
+    """Read the dedicated Compose setting only when restoring the seeded broker."""
+    try:
+        lines = (STACK / ".env").read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        raise RuntimeError("Cannot read the Portable Raman Docker configuration.") from None
+    keys = [line.partition("=")[2] for line in lines
+            if re.match(r"^\s*(?:export\s+)?ORCHESTRATOR_API_KEY\s*=", line)]
+    if len(keys) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]+", keys[0]):
+        raise RuntimeError("Missing, invalid or duplicate Portable Raman orchestrator key.")
+    return keys[0]
 
 
 class Hub:
     def __init__(self):
         self.headers = {"Host": "localhost:8080"}
 
-    def request(self, method, path):
+    def request(self, method, path, *, payload=None):
         # No redirects, proxies, browser cookies or stored login credentials.
         conn = HTTPConnection("127.0.0.1", 8080, timeout=12)
         try:
-            conn.request(method, "/api/v1/" + path, headers=self.headers)
+            headers = self.headers.copy()
+            body = None
+            if payload is not None:
+                headers["Content-Type"] = "application/json"
+                body = json.dumps(payload).encode("utf-8")
+            conn.request(method, "/api/v1/" + path, body=body, headers=headers)
             response = conn.getresponse()
             data = response.read()
             if path == "auth/":
@@ -46,7 +66,8 @@ class Hub:
                 raise RuntimeError("Local iHub sign-in unavailable. Check the local iHub account.")
             if path == "auth/logout":
                 return
-            if method == "PATCH" and response.status in (400, 409) and b"already connected" in data.lower():
+            if (method == "PATCH" and path == f"brokers/connect/{BROKER_ID}"
+                    and response.status in (400, 409) and b"already connected" in data.lower()):
                 return False
             if response.status not in (200, 201, 204):
                 raise RuntimeError(f"iHub {method} {path} returned HTTP {response.status}.")
@@ -61,13 +82,57 @@ class Hub:
         finally:
             conn.close()
 
-    def broker(self):
+    def _broker_record(self, *, allow_seed_url=False):
         row = self.request("GET", _BROKER)
-        if not isinstance(row, dict) or any(row.get(k) != v for k, v in _EXPECTED.items()):
-            raise RuntimeError("Portable Raman broker identity mismatch. No broker changes made.")
+        expected = _EXPECTED
+        if allow_seed_url and isinstance(row, dict) and row.get("orchestratorUrl") == _SHARED_URL:
+            expected = dict(_EXPECTED, orchestratorUrl=_SHARED_URL)
+        if (not isinstance(row, dict) or type(row.get("id")) is not int
+                or any(row.get(k) != v for k, v in expected.items())):
+            raise RuntimeError("Portable Raman broker identity mismatch. Check the iHub registration.")
         if not isinstance(row.get("status"), str):
             raise RuntimeError("Missing Portable Raman broker status.")
-        return row["status"]
+        return row
+
+    def broker(self):
+        return self._broker_record()["status"]
+
+    def startup_broker(self, report):
+        """Only the launcher may undo iHub's seed overwrite on an idle station."""
+        row = self._broker_record(allow_seed_url=True)
+        if row["orchestratorUrl"] != _SHARED_URL:
+            return row["status"]
+        if row.get("username") != "portable_raman":
+            raise RuntimeError("Unexpected Portable Raman broker account. No broker changes made.")
+
+        from .desktop import SDK, running
+
+        # The local iHub runs endpoint returns an unpaginated list up to the limit.
+        # Only the known shared broker can run independently of this station.
+        runs = self.request("GET", "campaign/runs?status=ACTIVE&limit=100")
+        if (not isinstance(runs, list) or len(runs) >= 100
+                or any(not isinstance(run, dict) or type(run.get("broker_id")) is not int
+                       or run["broker_id"] != 1
+                       or run.get("orchestrator_url") not in (_SHARED_URL, _SHARED_URL + "/")
+                       for run in runs)):
+            raise RuntimeError("Cannot confirm Raman Campaigns are idle. No broker changes made.")
+        if (row["status"] not in ("connected", "disconnected")
+                or self._broker_record(allow_seed_url=True) != row):
+            raise RuntimeError("Raman registration changed or is busy. Retry when stable.")
+        if running() or running(SDK):
+            raise RuntimeError("Raman controller or SDK is open. Retry after normal shutdown when idle.")
+
+        # iHub seeds both fields. Its public health endpoint accepts a wrong key,
+        # but submitting a Campaign requires the key belonging to this URL.
+        payload = {"orchestratorUrl": _EXPECTED["orchestratorUrl"],
+                   "orchestratorApiKey": _orchestrator_key()}
+        report("Restoring the dedicated Portable Raman Campaign configuration...")
+        self.request("PATCH", _BROKER, payload=payload)
+        restored = self._broker_record()
+        if restored.get("username") != row["username"]:
+            raise RuntimeError("Portable Raman broker account changed during restoration.")
+        report("Raman Campaign address verified. Run 00 to confirm access.")
+        return restored["status"]
 
     def capabilities(self):
         services = self.request("GET", f"services/{BROKER_ID}")
@@ -176,7 +241,7 @@ def check_capabilities(rows, *, started=None):
 
 def ensure_subscription(hub, report):
     env = local_context()
-    status = hub.broker()
+    status = hub.startup_broker(report)
     consumers, _ = subscription(env)
     if status == "connected" and consumers:
         report("iHub is listening on the Portable Raman broker.")

@@ -237,7 +237,7 @@ class MLRequest(BaseModel):
 class PureRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     session_id: str = Field(default="", pattern=f"^(?:{SESSION_ID.pattern})?$",
-                            description="Exact completed High 300 ms scan name in sessions or Data_Base.")
+                            description="Exact completed High 300 ms scan name in sessions, Test_Data or Data_Base.")
 
 
 Truth = Literal["Unknown", "R6G", "MB", "DI Water"]
@@ -347,7 +347,7 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
             from .ml_picker import catalog
             try:
                 self.folder_schema["x-raman-folders"] = catalog(self.sessions)
-            except OSError:
+            except (OSError, ValueError):
                 # Directory access must never interrupt broker registration.
                 self.folder_schema.pop("x-raman-folders", None)
         return "Installed" if ML_PYTHON.is_file() else "Missing Machine_Learning environment"

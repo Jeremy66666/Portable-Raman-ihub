@@ -35,24 +35,44 @@ def _safe_dir(folder):
         raise ValueError("Raman analysis requires plain local folders without links.")
 
 
+def scan_parents(root):
+    """The picker and typed names must search the same fixed, local folders."""
+    if os.path.lexists(root):
+        _safe_dir(root)
+        yield "sessions", root
+    for source in ("Data_Base", "Test_Data"):
+        base = root.parent / source
+        if not os.path.lexists(base):
+            continue
+        if source == "Test_Data" and (not base.is_dir() or _link(base)):
+            continue
+        _safe_dir(base)
+        for label in LABELS:
+            parent = base / label
+            if source == "Test_Data" and (not parent.is_dir() or _link(parent)):
+                continue
+            if os.path.lexists(parent):
+                _safe_dir(parent)
+                yield source, parent
+
+
 def select(root, sid):
     if not valid_session(sid):
         raise ValueError("Enter an exact completed High 300 ms scan name.")
-    db = root.parent / "Data_Base"
-    parents = [root]
-    if os.path.lexists(db):
-        _safe_dir(db)
-        parents.extend(db / label for label in LABELS)
     matches = []
-    for parent in parents:
-        if os.path.lexists(parent):
-            _safe_dir(parent)
-            if os.path.lexists(parent / sid):
-                _safe_dir(parent / sid)
-                matches.append(parent / sid)
+    for _, parent in scan_parents(root):
+        if os.path.lexists(parent / sid):
+            _safe_dir(parent / sid)
+            matches.append(parent / sid)
     if len(matches) != 1:
-        raise ValueError("Need one unique folder name in sessions or the three Data_Base sample folders.")
+        raise ValueError("Choose a unique scan name in sessions, Test_Data or Data_Base.")
     return matches[0]
+
+
+def scan_source(folder):
+    if folder.parent.parent.name == "Test_Data":
+        return "Test_Data"
+    return "Training replay" if folder.name in TRAINING_GRIDS else "Other scans"
 
 
 def selection(root, entries):
@@ -105,19 +125,20 @@ def _analyze(root, sid, model, *, selected=None):
             raise ValueError(f"{scan}: Requires a calibrated High 300 ms scan with a matching dark.")
         # Keep IDs, labels and positions out of the classifier input.
         batches.extend(ml.inference_batches(frames))
-        groups.append((scan, frames, truth))
+        groups.append((scan, frames, truth, scan_source(folder)))
     data = ml._run_worker(model, batches, WORKER)
     if (not isinstance(data, dict) or data.get("version") != VERSION
             or not isinstance(data.get("rows"), list)
-            or len(data["rows"]) != sum(len(f["points"]) for _, f, _ in groups)):
+            or len(data["rows"]) != sum(len(f["points"]) for _, f, _, _ in groups)):
         raise ValueError("Incorrect model version or point count.")
     results = iter(data["rows"])
     rows, lines = [], [f"{VERSION} | High 300 ms | pure samples only | trained on {TRAINING_POINTS:,} spectra"]
-    lines.append("V2.2 screening requires all three models to agree and the sample to pass spectral checks.")
-    replay_count = sum(len(f["points"]) for scan, f, _ in groups if scan in TRAINING_GRIDS)
+    qc_version = data.get("qc_version", "V2.2")
+    lines.append(f"{qc_version} screening requires all three models to agree and the sample to pass spectral checks.")
+    replay_count = sum(len(f["points"]) for _, f, _, source in groups if source == "Training replay")
     if replay_count:
         lines.append(f"Training data replay ({replay_count:,} spectra). No independent accuracy estimate.")
-    for scan, frames, truth in groups:
+    for scan, frames, truth, source in groups:
         counts = {n: [0, 0, 0] for n in names}
         review = 0
         for meta in frames["metadata"]:
@@ -134,8 +155,10 @@ def _analyze(root, sid, model, *, selected=None):
                           z_mm=pos.get("Z"), version=VERSION, power=meta["power"],
                           integration_ms=meta["integration_ms"], offset_cm_1=frames["calibration_offset"],
                           screening=reason or "PASS")
+            record.update(source=source, qc_version=qc_version,
+                          edge_contrast_counts=row.get("edge_contrast_counts"),
+                          edge_min_counts=data.get("edge_min_counts"), broad_snr=row.get("broad_snr"))
             if model == PURE_COMPARE:
-                record["source"] = "Training replay" if scan in TRAINING_GRIDS else "Other scans"
                 record["ground_truth"] = truth
                 individual = row.get("individual")
                 if not labels or len(set(labels.values())) == 1:

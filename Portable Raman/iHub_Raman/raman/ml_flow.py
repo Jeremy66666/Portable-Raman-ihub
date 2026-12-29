@@ -48,15 +48,15 @@ def control_rows(root, pairs, model):
                                            for m in frames["metadata"]):
             raise ValueError(f"{sid} requires calibrated High 300 ms data.")
         batches.extend(ml.inference_batches(frames))
-        sessions.extend([sid] * len(frames["metadata"]))
+        sessions.extend([(sid, pure.scan_source(folder))] * len(frames["metadata"]))
     reply = ml._run_worker(model, batches, Path(__file__).with_name("ml_pure_controls.py"))
     if reply.get("version") != VERSION or len(reply["rows"]) != len(sessions):
         raise ValueError("Invalid pure baseline result.")
     rows = []
-    for sid, row in zip(sessions, reply["rows"], strict=True):
+    for (sid, source), row in zip(sessions, reply["rows"], strict=True):
         if (row["label"] not in pure.LABELS and not row["reason"]) or (row["label"] and row["reason"]):
             raise ValueError("Inconsistent control prediction.")
-        rows.append(dict(session=sid, screening=row["reason"] or "PASS", **{model: row["label"]}))
+        rows.append(dict(session=sid, source=source, screening=row["reason"] or "PASS", **{model: row["label"]}))
     return rows
 
 
@@ -65,13 +65,14 @@ def analyze_scans(root, pairs, controls, model, title):
         rows = control_rows(root, pairs, model)
     else:
         rows, _ = pure._analyze(root, pairs[0][0], model, selected=list(pairs))
+        title += f" | QC {rows[0]['qc_version']}"
     lines = [title]
     for sid, label in pairs:
         part = [r for r in rows if r["session"] == sid]
         scored = [r for r in part if label and r[model]]
         acc = ratio(sum(r[model] == label for r in scored), len(scored))
         counts = " / ".join(f"{pure.TITLES[k]} {sum(r[model] == k for r in part)}" for k in pure.LABELS)
-        source = "Training replay" if sid in pure.TRAINING_GRIDS else "Other scan"
+        source = part[0]["source"]
         review = sum(r["screening"] != "PASS" for r in part)
         flag = "Invalid" if controls else "Joint review"
         lines.extend([f"{source} | {sid}", f"{counts} | Raw accuracy {acc} | {flag} {review}/{len(part)}"])
