@@ -1,15 +1,17 @@
 # Portable Raman machine learning
 
-## Campaign 07 and the two model families
+## Generate the two iHub workflows
 
-The [07 Raman Training Pipeline](../iHub_Raman/portable_Raman_campaigns/07%20Raman%20Training%20Pipeline.icmp) is an unbound layout. Generate an operational copy from an empty directory with the local Raman service connected. Adjust the drive below if needed.
+Open an empty directory in PowerShell with the local Raman service connected. The [generator](../iHub_Raman/make_ml_workflow.py) reads the current broker registration and creates two new campaign files. Import the registered copies into the matching iHub project. The templates in this repository have no broker or workstation binding.
 
 ```powershell
 $root = 'D:\Portable Raman'
 & "$root\Portable_Raman_Environment\Scripts\python.exe" -E -s -B "$root\iHub_Raman\make_ml_workflow.py"
 ```
 
-The generator reads the current broker registration and writes a new file without overwriting an existing campaign. Import it into the matching iHub project. The separate acquisition template binder handles 00–05.
+## 04 Raman Training Pipeline
+
+The [04 template](../iHub_Raman/portable_Raman_campaigns/04%20Raman%20Training%20Pipeline.icmp) defaults to **Review**. The training node handles V2.2. V3.0 has a separate offline trainer.
 
 | Input and mode | Behavior |
 | --- | --- |
@@ -25,9 +27,26 @@ Install the [ML dependencies](requirements.txt) in `Machine_Learning/.venv/`. Th
 
 The reference workstation keeps manifests and weights in `models/pure_300ms_v2_2_20261228/` and `models/pure_baseline_v1/`. Review also requires the matching run records under `experiments/<release>/run_01/` and the private training scans. The separate [baseline trainer](experiments/pure_baseline_v1/train_pure_baselines.py) retains the original workstation root and byte-level protocol checksum. The data, trained weights and generated reports stay local.
 
-## Campaign 06 and saved scans
+## 05 Raman Analysis and Baselines
 
-The [06 comparison template](../iHub_Raman/portable_Raman_campaigns/06%20Raman%20Pure%20Model%20Comparison.icmp) remains available for existing workflows. The updated `pure_compare` endpoint accepts up to three calibrated High 300 ms scans with matching dark references. Each name must resolve uniquely under `sessions/`, `Data_Base/R6G/`, `Data_Base/Methylene_Blue/` or `Data_Base/DI_Water/`. The [project UI](../Portable_Raman_UI/README.md) supports folder selection and manual input. Use `@reference` alone to replay the three original 01 grids.
+1. Open **05 Raman Analysis and Baselines** and set `input_data` to **Multi-label**. Choose one to three completed, calibrated High 300 ms scans with paired dark frames. The [unbound 05 template](../iHub_Raman/portable_Raman_campaigns/05%20Raman%20Analysis%20and%20Baselines.icmp) leaves the folder blank. The generator preselects the third mixed grid on the reference workstation.
+2. Leave truth set to **Unknown** for mixtures. To replay the five original mixed grids under `Test_Data/R6G_MB/`, enter `@mix5` on its own. To test new samples, select their folders individually.
+3. Run once. The three model panels show independent PCA-SVM, CNN and Transformer decisions. The baseline panel summarizes the original single-label PCA-SVM, DeepCNN and RamanFormer votes. All six analyses use the same input spectra. The workflow checks that the inputs stay unchanged between calls.
+4. Find the four point-level CSVs with a common prefix under `Machine_Learning/comparisons/`. One file contains all V3.0 predictions and each baseline has its own file. The campaign performs no training, instrument control or upload.
+
+Each model can detect both R6G and MB in one spectrum. Its five categories are R6G only, MB only, R6G + MB, DI Water and Unknown. A double positive counts once in each dye total. A spectrum with neither dye must pass the water checks to count as DI Water. Excluded points count as Unknown. On known mixtures, report the fraction with both dyes detected. The single-label baselines have no mixture class, so their raw votes cannot measure that fraction. Compare single-label accuracy on independent pure samples.
+
+**Standard** mode retains the earlier shared mixture screen and pure-model votes. It requires the separate `models/mixture_six20_v1/` release. The [screen trainer](../iHub_Raman/train_mixture.py) writes a new candidate file. The paper pilot and standalone multi-label scripts support older projects. The current generator creates only 04 and 05.
+
+### V3.0 training and local files
+
+The [reader](experiments/multilabel_v3_0_20261231/source_v3.py) checks the private V2.2 split and point digests for 15 pure grids under `Data_Base/`. The [trainer](experiments/multilabel_v3_0_20261231/train_v3.py) uses 3,600 training, 1,200 validation and 1,200 internal test spectra. Synthetic profiles combine pure spectra within each partition. The final fit uses all 6,000 pure spectra. Measured mixtures in `Test_Data/` stay outside training.
+
+To reproduce a candidate on the configured workstation, run `train_v3.py --out NEW_DIRECTORY` with the isolated ML interpreter. The script expects the original `D:/Portable Raman` layout and an unused output directory. It does not replace deployed models. Inference checks the pinned manifest, implementation and weight files in the local V3.0 release under `Machine_Learning/models/multilabel_v3_0/`. All scan files, split records, trained weights and comparison outputs stay local.
+
+## Legacy comparisons
+
+The [06 comparison template](../iHub_Raman/portable_Raman_campaigns/06%20Raman%20Pure%20Model%20Comparison.icmp) remains available for existing workflows. The `pure_compare` endpoint accepts up to three calibrated High 300 ms scans with matching dark references. Each name must resolve uniquely under `sessions/`, `Data_Base/R6G/`, `Data_Base/Methylene_Blue/` `Data_Base/DI_Water/` or a supported sample subfolder in `Test_Data/`. The [project UI](../Portable_Raman_UI/README.md) supports folder selection and manual input. Use `@reference` alone to replay the three original 01 grids.
 
 The comparison writes point-level predictions and a summary CSV under `Machine_Learning/comparisons/`. Training replays and other scans are summarized separately.
 

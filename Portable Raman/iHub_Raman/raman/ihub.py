@@ -255,6 +255,11 @@ class PureComparisonRequest(BaseModel):
 
 
 class DataRequest(PureComparisonRequest):
+    analysis_mode: Literal["Standard", "Multi-label"] = Field(
+        default="Standard", description="Multi-label runs independent R6G and MB detectors on selected scans.")
+    session_id: str = Field(default="", pattern=f"^(?:@paper03|@mix5|@reference|{SESSION_ID.pattern})?$",
+                            description="Scan folder, @mix5 for five mixed grids, @reference for pure 01 scans, or @paper03 for the paper pilot.")
+
     @model_validator(mode="before")
     @classmethod
     def default_grids(cls, data):

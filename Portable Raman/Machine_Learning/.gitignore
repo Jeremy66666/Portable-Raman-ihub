@@ -7,3 +7,9 @@
 !/experiments/pure_300ms_20261227/train_pure_300ms.py
 !/experiments/pure_baseline_v1/
 !/experiments/pure_baseline_v1/train_pure_baselines.py
+!/experiments/multilabel_v3_0_20261231/
+!/experiments/multilabel_v3_0_20261231/source_v3.py
+!/experiments/multilabel_v3_0_20261231/train_v3.py
+!/experiments/paper_trial_20261231/
+!/experiments/paper_trial_20261231/paper_liu.py
+!/experiments/paper_trial_20261231/train_liu_full.py

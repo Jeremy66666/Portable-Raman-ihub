@@ -47,7 +47,7 @@ def scan_parents(root):
         if source == "Test_Data" and (not base.is_dir() or _link(base)):
             continue
         _safe_dir(base)
-        for label in LABELS:
+        for label in (LABELS + ("R6G_MB",) if source == "Test_Data" else LABELS):
             parent = base / label
             if source == "Test_Data" and (not parent.is_dir() or _link(parent)):
                 continue
@@ -106,7 +106,7 @@ def selection(root, entries):
     return pairs
 
 
-def _analyze(root, sid, model, *, selected=None):
+def _analyze(root, sid, model, *, selected=None, on_batches=None):
     names = MODELS if model == PURE_COMPARE else (model,)
     reference = model == PURE_COMPARE and sid == REFERENCE
     batches, groups = [], []
@@ -126,6 +126,8 @@ def _analyze(root, sid, model, *, selected=None):
         # Keep IDs, labels and positions out of the classifier input.
         batches.extend(ml.inference_batches(frames))
         groups.append((scan, frames, truth, scan_source(folder)))
+    if on_batches is not None:
+        on_batches(batches)
     data = ml._run_worker(model, batches, WORKER)
     if (not isinstance(data, dict) or data.get("version") != VERSION
             or not isinstance(data.get("rows"), list)

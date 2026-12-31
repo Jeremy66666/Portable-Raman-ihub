@@ -8,6 +8,7 @@ from uuid import uuid4
 from . import ml_pure as pure
 from .ml_benchmark import ratio
 from .ml_control_release import controls
+from .ml_scan_report import MIX_SET, ScanReport, mixture_selection
 from .ml_advanced import DEFAULTS, parse_settings, summary
 
 MODELS = {
@@ -23,6 +24,8 @@ MODELS = {
 def define_inputs(root, request):
     entries = [(request.session_id, request.truth), (request.session_id_2, request.truth_2),
                (request.session_id_3, request.truth_3)]
+    if request.session_id == MIX_SET:
+        return mixture_selection(root, entries)
     if all(not name and label == "Unknown" for name, label in entries):
         for name in pure.TRAINING_GRIDS:
             folder = pure.select(root, name)
@@ -37,7 +40,7 @@ def define_inputs(root, request):
     return tuple(pure.selection(root, entries))
 
 
-def control_rows(root, pairs, model):
+def control_rows(root, pairs, model, *, on_batches=None):
     from . import machine_learning as ml
     from .ml_control_release import VERSION
     batches, sessions = [], []
@@ -48,15 +51,18 @@ def control_rows(root, pairs, model):
                                            for m in frames["metadata"]):
             raise ValueError(f"{sid} requires calibrated High 300 ms data.")
         batches.extend(ml.inference_batches(frames))
-        sessions.extend([(sid, pure.scan_source(folder))] * len(frames["metadata"]))
+        sessions.extend((sid, pure.scan_source(folder), m.get("xy_index", i))
+                        for i, m in enumerate(frames["metadata"], 1))
+    if on_batches is not None:
+        on_batches(batches)
     reply = ml._run_worker(model, batches, Path(__file__).with_name("ml_pure_controls.py"))
     if reply.get("version") != VERSION or len(reply["rows"]) != len(sessions):
         raise ValueError("Invalid pure baseline result.")
     rows = []
-    for (sid, source), row in zip(sessions, reply["rows"], strict=True):
+    for (sid, source, point), row in zip(sessions, reply["rows"], strict=True):
         if (row["label"] not in pure.LABELS and not row["reason"]) or (row["label"] and row["reason"]):
             raise ValueError("Inconsistent control prediction.")
-        rows.append(dict(session=sid, source=source, screening=row["reason"] or "PASS", **{model: row["label"]}))
+        rows.append(dict(session=sid, point=point, source=source, screening=row["reason"] or "PASS", **{model: row["label"]}))
     return rows
 
 
@@ -115,10 +121,12 @@ class Workflow:
         self.lock = Lock()
         self.fitting = Lock()
 
-    def _remember(self, message, pairs, report=None, history=None):
+    def _remember(self, message, pairs, report=None, history=None, scans=None):
         key = uuid4().hex
+        if pairs and scans is None:
+            scans = ScanReport(self.root, pairs)
         with self.lock:
-            self.items[key] = monotonic() + 3600, pairs, report, history or {}
+            self.items[key] = monotonic() + 3600, pairs, report, history or {}, scans
             while len(self.items) > 128:
                 self.items.popitem(last=False)
         return dict(data_id=key, message=message)
@@ -131,13 +139,25 @@ class Workflow:
         return item[1:]
 
     def inputs(self, request):
+        if getattr(request, "analysis_mode", None) == "Multi-label":
+            from .ml_multilabel_report import MultiReport
+            if request.session_id == "@paper03" or not any((
+                    request.session_id, request.session_id_2, request.session_id_3)):
+                raise ValueError("Choose one to three scans, @reference or @mix5 for multi-label analysis.")
+            pairs = define_inputs(self.root, request)
+            return self._remember("Multi-label V3.0 | " + ", ".join(s for s, _ in pairs),
+                                  pairs, scans=MultiReport(self.root, pairs))
+        if request.session_id == "@paper03":
+            from .ml_paper_report import PaperReport, select_grid
+            pairs = select_grid(self.root, request)
+            return self._remember("Paper trial | " + pairs[0][0], pairs, scans=PaperReport(self.root, pairs))
         pairs = define_inputs(self.root, request)
         msg = ("\n".join(f"{sid} | {pure.TITLES.get(truth, 'Unknown')}" for sid, truth in pairs)
                if pairs else "V2.2 training set | R6G, MB and DI water | 15 grids of 400 spectra")
         return self._remember(msg, pairs)
 
     def train(self, data_id, mode, advanced=""):
-        pairs, report, history = self._lookup(data_id)
+        pairs, report, history, scans = self._lookup(data_id)
         cfg = parse_settings(advanced)
         changes = summary(cfg)
         if report or history:
@@ -145,7 +165,7 @@ class Workflow:
         if pairs:
             if mode != "Review":
                 raise ValueError("Training uses the 15 frozen grids. Clear all folder rows before Retrain.")
-            return self._remember("Selected scans | Live weights only. No training or overrides.", pairs)
+            return self._remember("Selected scans | Live weights only. No training or overrides.", pairs, scans=scans)
         if not self.fitting.acquire(blocking=False):
             raise ValueError("A combined run is already active.")
         try:
@@ -164,7 +184,7 @@ class Workflow:
         return self._remember(message, (), report)
 
     def evaluate(self, data_id, operation):
-        pairs, report, prior = self._lookup(data_id)
+        pairs, report, prior, scans = self._lookup(data_id)
         key, title = MODELS[operation]
         baseline = operation.startswith("baseline_")
         # A branch can start with any model. Its predecessors supply display text only.
@@ -174,7 +194,17 @@ class Workflow:
             row = scores[key]
             history[operation] = f"{title}   {row['accuracy']:.2%}   |   {row['macro_f1']:.4f}"
         elif pairs:
-            history[operation] = analyze_scans(self.root, pairs, baseline, key, title)
+            if baseline:
+                history[operation] = scans.baseline(control_rows, key, title)
+                header = "Pure baselines | No mixture class\nRaw votes | R6G / MB / DI Water"
+                message = "\n".join([header, *history.values()])
+            else:
+                history[operation] = scans.analyze(key)
+                if getattr(scans, "multilabel", False) is True:
+                    message = history[operation] + "\n" + scans.filename
+                else:
+                    message = "\n".join([scans.header, *history.values(), scans.filename])
+            return self._remember(message, pairs, None, history, scans)
         else:
             raise ValueError("Connect train_models for the full database or select 1-3 scans in input_data.")
         return self._remember(format_result(history, report, baseline), pairs, report, history)
