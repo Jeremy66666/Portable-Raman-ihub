@@ -1,4 +1,4 @@
-"""V3 results. The broker receives text and a handle, never spectra or model files."""
+"""Multi-label results. Only text and a handle travel over the broker."""
 from collections import Counter
 from math import isfinite
 from pathlib import Path
@@ -7,6 +7,8 @@ from . import ml_pure as pure
 from .ml_scan_report import ScanReport
 
 VERSION = "multilabel-v3.0"
+ADAPTED_VERSION = "adapted-multilabel-v1"
+ADAPTED_MODELS = ("pca_svm", "deepcnn", "ramanformer")
 CATEGORIES = ("R6G only","MB only","R6G + MB","DI Water","Unknown")
 
 
@@ -23,18 +25,21 @@ def summary(rows,key):
         "────────────────────────────",f"{pure.DISPLAY[key]}  |  Multi-label V3.0"])
 
 
-def convert(payload,meta):
-    if (not isinstance(payload,dict) or payload.get("version")!=VERSION or
+def convert(payload,meta,*,version=VERSION,models=pure.MODELS):
+    if (not isinstance(payload,dict) or payload.get("version")!=version or
             not isinstance(payload.get("rows"),list) or len(payload["rows"])!=len(meta) or not meta):
         raise ValueError("Invalid multi-label response.")
     rows=[]
     for item,info in zip(payload["rows"],meta,strict=True):
-        calls=item["calls"]
-        if set(calls)!=set(pure.MODELS) or not isinstance(item["excluded"],str):
+        calls=item.get("calls") if isinstance(item,dict) else None
+        if (not isinstance(calls,dict) or set(calls)!=set(models)
+                or not isinstance(item.get("excluded"),str)):
             raise ValueError("Missing model output.")
-        row=dict(info,version=VERSION,excluded=item["excluded"])
-        for name in pure.MODELS:
+        row=dict(info,version=version,excluded=item["excluded"])
+        for name in models:
             entry=calls[name]
+            if not isinstance(entry,dict) or not {"r6g","mb","result","reason"} <= entry.keys():
+                raise ValueError("Incomplete dye scores.")
             r,b,label,reason=entry["r6g"],entry["mb"],entry["result"],entry["reason"]
             if not isinstance(reason,str) or (label=="Unknown")!=bool(reason):
                 raise ValueError("Missing rejection reason.")
@@ -62,7 +67,7 @@ def convert(payload,meta):
 class MultiReport(ScanReport):
     multilabel=True
 
-    def _compute(self):
+    def _inputs(self):
         batches,meta=[],[]
         for sid,_ in self.pairs:
             folder=pure.select(self.root,sid)
@@ -77,6 +82,10 @@ class MultiReport(ScanReport):
                                  x_mm=pos.get("X"),y_mm=pos.get("Y"),z_mm=pos.get("Z"),
                                  power=m["power"],integration_ms=m["integration_ms"]))
         self.check(batches)
+        return batches,meta
+
+    def _compute(self):
+        batches,meta=self._inputs()
         reply=pure.ml._run_worker(VERSION,batches,Path(__file__).with_name("ml_multilabel_worker.py"))
         rows=convert(reply,meta)
         results={name:summary(rows,name) for name in pure.MODELS}
@@ -85,4 +94,28 @@ class MultiReport(ScanReport):
         if any(r["source"]=="Training replay" for r in rows):
             results={k:v+"\nIncludes training data replay." for k,v in results.items()}
         self.models=results
+
+    def adapted(self, key, title):
+        """Compute all three baselines once, independently of the V3 predictions."""
+        if key not in ADAPTED_MODELS:
+            raise ValueError("Unknown multi-label baseline.")
+        with self.lock:
+            if not hasattr(self, "_adapted_counts"):
+                batches, meta = self._inputs()
+                worker = Path(__file__).with_name("ml_adapted_worker.py")
+                payload = pure.ml._run_worker(ADAPTED_VERSION, batches, worker)
+                rows = convert(payload, meta, version=ADAPTED_VERSION, models=ADAPTED_MODELS)
+                counts = {m: Counter(r[m + "_result"] for r in rows) for m in ADAPTED_MODELS}
+                self.adapted_filename = self.save("_adapted_multilabel", rows)
+                self.adapted_replay = any(r["source"] == "Training replay" for r in rows)
+                self._adapted_counts = counts
+            calls = self._adapted_counts[key]
+            n = sum(calls.values())
+            both = calls["R6G + MB"]
+            return "\n".join([
+                f"{title}  |  R6G + MB {both}/{n}",
+                f"R6G detected {calls['R6G only'] + both}/{n}  |  MB detected {calls['MB only'] + both}/{n}",
+                f"R6G only {calls['R6G only']}  |  MB only {calls['MB only']}",
+                f"DI Water {calls['DI Water']}  |  Unknown {calls['Unknown']}",
+            ])
 

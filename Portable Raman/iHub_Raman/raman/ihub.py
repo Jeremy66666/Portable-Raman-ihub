@@ -375,32 +375,32 @@ class MachineLearning(IntersectBaseCapabilityImplementation):
 
     @intersect_message()
     def analysis_pca_svm(self, request: DataLink) -> DataResult:
-        """V2.2 PCA-SVM on the shared holdout or selected scans."""
+        """PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."""
         return self._flow(self._workflow.evaluate, request.data_id, "analysis_pca_svm")
 
     @intersect_message()
     def analysis_cnn(self, request: DataLink) -> DataResult:
-        """V2.2 CNN on the shared holdout or selected scans."""
+        """CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."""
         return self._flow(self._workflow.evaluate, request.data_id, "analysis_cnn")
 
     @intersect_message()
     def analysis_transformer(self, request: DataLink) -> DataResult:
-        """V2.2 Transformer on the shared holdout or selected scans."""
+        """Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."""
         return self._flow(self._workflow.evaluate, request.data_id, "analysis_transformer")
 
     @intersect_message()
     def baseline_svm(self, request: DataLink) -> DataResult:
-        """Pure baseline PCA-SVM on the shared holdout or selected scans."""
+        """PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."""
         return self._flow(self._workflow.evaluate, request.data_id, "baseline_svm")
 
     @intersect_message()
     def baseline_deepcnn(self, request: DataLink) -> DataResult:
-        """Pure baseline DeepCNN on the shared holdout or selected scans."""
+        """DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."""
         return self._flow(self._workflow.evaluate, request.data_id, "baseline_deepcnn")
 
     @intersect_message()
     def baseline_transformer(self, request: DataLink) -> DataResult:
-        """Pure baseline RamanFormer on the shared holdout or selected scans."""
+        """RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."""
         return self._flow(self._workflow.evaluate, request.data_id, "baseline_transformer")
 
     def _step(self, operation, request):

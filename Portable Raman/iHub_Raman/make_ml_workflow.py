@@ -31,9 +31,9 @@ def document(broker, metadata, *, analysis=False, multilabel=False):
         properties = schemas.get("DataRequest", {}).get("properties", {})
         if not analysis or "Multi-label" not in properties.get("analysis_mode", {}).get("enum", ()):
             raise ValueError("05 requires the multi-label analysis endpoint.")
-        desc = ("Compare three independent R6G and MB detectors with the original single-label "
-                "baselines on the same spectra. Select 1-3 High 300 ms scans or enter @mix5. "
-                "Keep Multi-label for V3.0. Baseline votes cannot identify mixtures. No training.")
+        desc = ("Compare three V3.0 models with three adapted multi-label baselines. "
+                "Each model tests for R6G and MB independently on the same spectra. "
+                "Select 1-3 High 300 ms scans or enter @mix5. Keep Multi-label mode. No training.")
     doc = _campaign(str(broker), metadata, WORKFLOW[0],
                     title=ANALYSIS_TITLE if analysis else TITLE, description=desc)
     group, = doc["task_groups"]
@@ -79,7 +79,7 @@ def document(broker, metadata, *, analysis=False, multilabel=False):
     top = "Mixture and pure votes" if analysis else "V2.2 results"
     previous_lane = None
     labels = ("PCA-SVM | Analysis", "CNN | Analysis", "Transformer | Analysis")
-    controls = "Original baselines | Single-label" if multilabel else "Baseline results"
+    controls = "Adapted baselines | Multi-label" if multilabel else "Baseline results"
     for is_analysis, ops, y, title in (
             (True, WORKFLOW[2:5], 555 if multilabel else 56, top),
             (False, WORKFLOW[5:], 1082 if multilabel else 524, controls)):

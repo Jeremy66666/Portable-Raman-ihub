@@ -194,7 +194,13 @@ class Workflow:
             row = scores[key]
             history[operation] = f"{title}   {row['accuracy']:.2%}   |   {row['macro_f1']:.4f}"
         elif pairs:
-            if baseline:
+            if baseline and getattr(scans, "multilabel", False) is True:
+                history[operation] = scans.adapted(key, title)
+                head = "Adapted multi-label baselines"
+                if scans.adapted_replay:
+                    head += " | Includes training data replay."
+                message = "\n\n".join([head, *history.values(), scans.adapted_filename])
+            elif baseline:
                 history[operation] = scans.baseline(control_rows, key, title)
                 header = "Pure baselines | No mixture class\nRaw votes | R6G / MB / DI Water"
                 message = "\n".join([header, *history.values()])

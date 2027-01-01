@@ -3,7 +3,7 @@
   "run_id": "45f26937-a472-4e4c-a34d-2f1cd9697b88",
   "name": "05 Raman Analysis and Baselines",
   "user": "system",
-  "description": "Unbound template. Generate the registered campaign with make_ml_workflow.py. Compare three independent R6G and MB detectors with the original single-label baselines on the same spectra. Select 1-3 High 300 ms scans or enter @mix5. Keep Multi-label for V3.0. Baseline votes cannot identify mixtures. No training.",
+  "description": "Unbound template. Generate the registered campaign with make_ml_workflow.py. Compare three V3.0 models with three adapted multi-label baselines. Each model tests for R6G and MB independently on the same spectra. Select 1-3 High 300 ms scans or enter @mix5. Keep Multi-label mode. No training.",
   "selected_broker_id": null,
   "task_groups": [
     {
@@ -98,7 +98,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -111,7 +111,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_cnn": {
@@ -126,7 +126,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -139,7 +139,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_transformer": {
@@ -154,7 +154,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -167,7 +167,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "baseline_svm": {
@@ -182,7 +182,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -195,7 +195,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_deepcnn": {
@@ -210,7 +210,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -223,7 +223,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_transformer": {
@@ -238,7 +238,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -251,7 +251,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 }
               },
@@ -658,7 +658,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -671,7 +671,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_cnn": {
@@ -686,7 +686,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -699,7 +699,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_transformer": {
@@ -714,7 +714,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -727,7 +727,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "baseline_svm": {
@@ -742,7 +742,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -755,7 +755,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_deepcnn": {
@@ -770,7 +770,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -783,7 +783,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_transformer": {
@@ -798,7 +798,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -811,7 +811,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 }
               },
@@ -1106,7 +1106,7 @@
                   "$ref": "#/components/schemas/DataResult"
                 }
               },
-              "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+              "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
             },
             "subscribe": {
               "message": {
@@ -1119,7 +1119,7 @@
                   "$ref": "#/components/schemas/DataLink"
                 }
               },
-              "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+              "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
             }
           }
         },
@@ -1242,7 +1242,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1255,7 +1255,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_cnn": {
@@ -1270,7 +1270,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1283,7 +1283,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_transformer": {
@@ -1298,7 +1298,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1311,7 +1311,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "baseline_svm": {
@@ -1326,7 +1326,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1339,7 +1339,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_deepcnn": {
@@ -1354,7 +1354,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1367,7 +1367,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_transformer": {
@@ -1382,7 +1382,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1395,7 +1395,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 }
               },
@@ -1690,7 +1690,7 @@
                   "$ref": "#/components/schemas/DataResult"
                 }
               },
-              "description": "V2.2 CNN on the shared holdout or selected scans."
+              "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
             },
             "subscribe": {
               "message": {
@@ -1703,7 +1703,7 @@
                   "$ref": "#/components/schemas/DataLink"
                 }
               },
-              "description": "V2.2 CNN on the shared holdout or selected scans."
+              "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
             }
           }
         },
@@ -1826,7 +1826,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1839,7 +1839,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_cnn": {
@@ -1854,7 +1854,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1867,7 +1867,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_transformer": {
@@ -1882,7 +1882,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1895,7 +1895,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "baseline_svm": {
@@ -1910,7 +1910,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1923,7 +1923,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_deepcnn": {
@@ -1938,7 +1938,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1951,7 +1951,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_transformer": {
@@ -1966,7 +1966,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -1979,7 +1979,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 }
               },
@@ -2274,7 +2274,7 @@
                   "$ref": "#/components/schemas/DataResult"
                 }
               },
-              "description": "V2.2 Transformer on the shared holdout or selected scans."
+              "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
             },
             "subscribe": {
               "message": {
@@ -2287,7 +2287,7 @@
                   "$ref": "#/components/schemas/DataLink"
                 }
               },
-              "description": "V2.2 Transformer on the shared holdout or selected scans."
+              "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
             }
           }
         },
@@ -2411,7 +2411,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -2424,7 +2424,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_cnn": {
@@ -2439,7 +2439,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -2452,7 +2452,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_transformer": {
@@ -2467,7 +2467,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -2480,7 +2480,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "baseline_svm": {
@@ -2495,7 +2495,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -2508,7 +2508,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_deepcnn": {
@@ -2523,7 +2523,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -2536,7 +2536,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_transformer": {
@@ -2551,7 +2551,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -2564,7 +2564,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 }
               },
@@ -2859,7 +2859,7 @@
                   "$ref": "#/components/schemas/DataResult"
                 }
               },
-              "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+              "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
             },
             "subscribe": {
               "message": {
@@ -2872,7 +2872,7 @@
                   "$ref": "#/components/schemas/DataLink"
                 }
               },
-              "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+              "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
             }
           }
         },
@@ -2967,7 +2967,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -2980,7 +2980,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_cnn": {
@@ -2995,7 +2995,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3008,7 +3008,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_transformer": {
@@ -3023,7 +3023,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3036,7 +3036,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "baseline_svm": {
@@ -3051,7 +3051,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3064,7 +3064,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_deepcnn": {
@@ -3079,7 +3079,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3092,7 +3092,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_transformer": {
@@ -3107,7 +3107,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3120,7 +3120,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 }
               },
@@ -3415,7 +3415,7 @@
                   "$ref": "#/components/schemas/DataResult"
                 }
               },
-              "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+              "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
             },
             "subscribe": {
               "message": {
@@ -3428,7 +3428,7 @@
                   "$ref": "#/components/schemas/DataLink"
                 }
               },
-              "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+              "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
             }
           }
         },
@@ -3523,7 +3523,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3536,7 +3536,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_cnn": {
@@ -3551,7 +3551,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3564,7 +3564,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 CNN on the shared holdout or selected scans."
+                    "description": "CNN uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "analysis_transformer": {
@@ -3579,7 +3579,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3592,7 +3592,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "V2.2 Transformer on the shared holdout or selected scans."
+                    "description": "Transformer uses V3.0 dye detection in Multi-label and V2.2 for Standard and training review."
                   }
                 },
                 "baseline_svm": {
@@ -3607,7 +3607,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3620,7 +3620,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline PCA-SVM on the shared holdout or selected scans."
+                    "description": "PCA-SVM uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_deepcnn": {
@@ -3635,7 +3635,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3648,7 +3648,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline DeepCNN on the shared holdout or selected scans."
+                    "description": "DeepCNN uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 },
                 "baseline_transformer": {
@@ -3663,7 +3663,7 @@
                         "$ref": "#/components/schemas/DataResult"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   },
                   "subscribe": {
                     "message": {
@@ -3676,7 +3676,7 @@
                         "$ref": "#/components/schemas/DataLink"
                       }
                     },
-                    "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+                    "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
                   }
                 }
               },
@@ -3971,7 +3971,7 @@
                   "$ref": "#/components/schemas/DataResult"
                 }
               },
-              "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+              "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
             },
             "subscribe": {
               "message": {
@@ -3984,7 +3984,7 @@
                   "$ref": "#/components/schemas/DataLink"
                 }
               },
-              "description": "Pure baseline RamanFormer on the shared holdout or selected scans."
+              "description": "RamanFormer uses adapted dye detection in Multi-label and the pure baseline for Standard and training review."
             }
           }
         },
@@ -4005,7 +4005,7 @@
             "y": 1082
           },
           "manual_input_values": {
-            "__visualization_name": "Original baselines | Single-label",
+            "__visualization_name": "Adapted baselines | Multi-label",
             "__visualization_config": {
               "input_mappings": {
                 "text": {
